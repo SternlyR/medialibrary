@@ -183,6 +183,7 @@ class Game(Base):
     finished = Column(Integer, default=0)
     finished_on = Column(String(10))     # "YYYY" or "YYYY-MM"; independent of the years played
     source = Column(String(50))          # "manual", "backloggd"
+    source_id = Column(String(300), index=True)   # e.g. the Backloggd slug, to tell same-titled games apart
     created_at = Column(DateTime, default=datetime.utcnow)
 
     years = relationship("GameYear", back_populates="game", cascade="all, delete-orphan")
@@ -252,6 +253,7 @@ async def init_db():
             "ALTER TABLE acquisition_items ADD COLUMN bluray_com_id INTEGER",
             "ALTER TABLE games ADD COLUMN finished INTEGER DEFAULT 0",
             "ALTER TABLE games ADD COLUMN finished_on TEXT",
+            "ALTER TABLE games ADD COLUMN source_id TEXT",
         ]:
             try:
                 await conn.execute(text(col_sql))

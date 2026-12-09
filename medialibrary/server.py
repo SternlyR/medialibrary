@@ -1651,8 +1651,17 @@ def _game_dict(g) -> dict:
 
 
 def _clean_finished_on(value) -> Optional[str]:
-    m = re.fullmatch(r"((?:19|20)\d{2})(?:-(0[1-9]|1[0-2]))?", (value or "").strip())
-    return m.group(0) if m else None
+    """Accept "YYYY", "YYYY-MM" or a real "YYYY-MM-DD"."""
+    from datetime import date as _date
+    m = re.fullmatch(r"((?:19|20)\d{2})(?:-(0[1-9]|1[0-2])(?:-(\d{2}))?)?", (value or "").strip())
+    if not m:
+        return None
+    if m.group(3):
+        try:
+            _date(int(m.group(1)), int(m.group(2)), int(m.group(3)))
+        except ValueError:
+            return None
+    return m.group(0)
 
 
 def _clean_years(years) -> list[int]:
@@ -1759,23 +1768,39 @@ async def _merge_backloggd(lists: dict) -> dict:
     from medialibrary.reference import norm_title
     this_year = datetime.utcnow().year
     engine = await get_engine()
-    added = updated = 0
+    added = updated = dated = 0
     async with await get_session(engine) as session:
-        existing = {norm_title(g.title): g for g in await _load_games(session)}
+        all_games = await _load_games(session)
+        by_slug = {g.source_id: g for g in all_games if g.source_id}
+        # Title matching only for games not yet tied to a Backloggd entry, so two
+        # different games with the same name (God of War 2005 / 2018) stay apart.
+        by_title = {norm_title(g.title): g for g in all_games if not g.source_id}
+        relinked: dict = {}   # older imports merged same-titled games into one entry
+        new_by_title: dict = {}
         for name in ("played", "playing"):
             for item in lists.get(name) or []:
                 title = str(item.get("title") or "").strip()[:500]
                 if not title:
                     continue
-                key = norm_title(title)
+                slug = str(item.get("slug") or "").strip()[:300] or None
                 cover = item.get("cover_url")
                 cover = cover if isinstance(cover, str) and cover.startswith("https://images.igdb.com/") else None
-                game = existing.get(key)
+                game = by_slug.get(slug) if slug else None
                 if game is None:
-                    game = Game(title=title, cover_url=cover, source="backloggd")
+                    game = by_title.pop(norm_title(title), None)
+                    if game is not None and slug:
+                        game.source_id = slug
+                        by_slug[slug] = game
+                        relinked[norm_title(title)] = game
+                if game is None:
+                    game = Game(title=title, cover_url=cover, source="backloggd", source_id=slug)
                     game.years = []
                     session.add(game)
-                    existing[key] = game
+                    new_by_title.setdefault(norm_title(title), []).append(game)
+                    if slug:
+                        by_slug[slug] = game
+                    else:
+                        by_title[norm_title(title)] = game
                     added += 1
                 else:
                     updated += 1
@@ -1784,10 +1809,25 @@ async def _merge_backloggd(lists: dict) -> dict:
                 year = item.get("year")
                 if isinstance(year, int) and 1970 <= year <= this_year + 1 and year not in {y.year for y in game.years}:
                     game.years.append(GameYear(year=year))
+                # Backloggd's date on a played game is when it was wrapped up; use it as the
+                # completed date unless one was already set here.
+                when = _clean_finished_on(item.get("date") if isinstance(item.get("date"), str) else None)
+                if name == "played" and when and not game.finished_on:
+                    game.finished, game.finished_on = 1, when
+                    dated += 1
+        # Split an old merged entry: years now owned by the newly separated
+        # same-titled game come off the older entry (if it keeps at least one).
+        for key, old in relinked.items():
+            for twin in new_by_title.get(key, []):
+                moved = {y.year for y in twin.years}
+                keep = [y for y in old.years if y.year not in moved]
+                if keep and len(keep) < len(old.years):
+                    old.years = keep
         await session.commit()
         games = await _load_games(session)
     return {"played_found": len(lists.get("played") or []), "playing_found": len(lists.get("playing") or []),
-            "added": added, "already_had": updated, "needs_a_year": sum(1 for g in games if not g.years)}
+            "added": added, "already_had": updated, "completed_dates_added": dated,
+            "needs_a_year": sum(1 for g in games if not g.years)}
 
 
 @app.post("/games/import/backloggd", summary="Import a public Backloggd profile by fetching it from the server")

@@ -9,7 +9,9 @@
     played: `/u/${user}/games/played/by/last_played/type:played;/`,
     playing: `/u/${user}/games/added/type:playing;/`,
   };
-  const DATE = /\b(Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Sept|Oct|Nov|Dec)[a-z]*\.?\s+\d{1,2},\s+((?:19|20)\d{2})(?!\d)/;
+  const DATE = /\b(Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Sept|Oct|Nov|Dec)[a-z]*\.?\s+(\d{1,2}),\s+((?:19|20)\d{2})(?!\d)/;
+  const MON = { jan: 1, feb: 2, mar: 3, apr: 4, may: 5, jun: 6, jul: 7, aug: 8, sep: 9, oct: 10, nov: 11, dec: 12 };
+  const pad = n => String(n).padStart(2, '0');
   const SKIP = ['lib', 'played', 'playing', 'backlog', 'wishlist'];
   const bigCover = s => {
     if (!s || !s.includes('igdb.com')) return null;
@@ -36,17 +38,18 @@
         if (!img) continue;
         seen.add(slug);
         added++;
-        let year = null;
+        let year = null, date = null;
         for (let i = 0, node = a; i < 4 && node.parentElement; i++) {
           node = node.parentElement;
           const d = (node.textContent || '').match(DATE);
-          if (d) { year = +d[2]; break; }
+          if (d) { year = +d[3]; date = `${d[3]}-${pad(MON[d[1].slice(0, 3).toLowerCase()])}-${pad(+d[2])}`; break; }
         }
         games.push({
           slug,
           title: (img.getAttribute('alt') || a.getAttribute('title') || a.textContent || slug).trim(),
           cover_url: bigCover(img.getAttribute('src') || img.getAttribute('data-src') || ''),
           year,
+          date,
         });
       }
       console.log(`${name}, page ${page}: ${added} games`);

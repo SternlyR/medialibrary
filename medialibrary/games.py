@@ -78,7 +78,8 @@ async def search_igdb(query: str, limit: int = 15) -> list[dict]:
 
 # ── Backloggd import ─────────────────────────────────────────────────────────
 
-_DATE = re.compile(r"\b(Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Sept|Oct|Nov|Dec)[a-z]*\.?\s+\d{1,2},\s+((?:19|20)\d{2})(?!\d)")
+_DATE = re.compile(r"\b(Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Sept|Oct|Nov|Dec)[a-z]*\.?\s+(\d{1,2}),\s+((?:19|20)\d{2})(?!\d)")
+_MON = {m: i for i, m in enumerate(["jan", "feb", "mar", "apr", "may", "jun", "jul", "aug", "sep", "oct", "nov", "dec"], 1)}
 
 
 def _big_cover(src: str) -> Optional[str]:
@@ -107,7 +108,7 @@ def parse_backloggd_page(html: str) -> list[dict]:
         seen.add(slug)
         title = (img.get("alt") or a.get("title") or a.get_text(" ", strip=True) or slug).strip()
         cover = _big_cover(img.get("src") or img.get("data-src") or "")
-        year = None
+        year = date = None
         node = a
         for _ in range(4):       # look for a date in the card around the link
             node = node.parent
@@ -115,9 +116,10 @@ def parse_backloggd_page(html: str) -> list[dict]:
                 break
             found = _DATE.search(node.get_text(" ", strip=True))
             if found:
-                year = int(found.group(2))
+                year = int(found.group(3))
+                date = f"{year}-{_MON[found.group(1)[:3].lower()]:02d}-{int(found.group(2)):02d}"
                 break
-        games.append({"slug": slug, "title": title, "cover_url": cover, "year": year})
+        games.append({"slug": slug, "title": title, "cover_url": cover, "year": year, "date": date})
     return games
 
 
