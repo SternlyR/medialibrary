@@ -688,19 +688,31 @@
       </div>
     </transition>
 
-    <!-- Backloggd import -->
+    <!-- Backloggd import: the site's bot check blocks servers, so the export runs in the user's browser -->
     <transition name="modal">
       <div v-if="gameImport" class="fixed inset-0 z-50 flex items-end sm:items-center sm:justify-center sm:p-4 bg-black/75" @click.self="gameImport = null">
-        <div class="bg-[#191919] rounded-t-2xl sm:rounded-2xl w-full sm:max-w-md border border-[#2a2a2a] shadow-2xl p-5 space-y-3">
-          <h2 class="font-semibold text-white text-base">Import from Backloggd</h2>
-          <p class="text-xs text-[#888] leading-relaxed">Brings in your Played and Playing lists with their covers. Played games land in the year you last played them; anything without a date goes into “When did you play these?” for you to sort.</p>
-          <input v-model="gameImport.username" type="text" placeholder="Backloggd username" class="w-full px-3 py-2.5 text-base sm:text-sm rounded-xl">
+        <div class="bg-[#191919] rounded-t-2xl sm:rounded-2xl w-full sm:max-w-md max-h-[92vh] overflow-y-auto border border-[#2a2a2a] shadow-2xl p-5 space-y-3">
+          <div class="flex items-center justify-between">
+            <h2 class="font-semibold text-white text-base">Import from Backloggd</h2>
+            <button @click="gameImport = null" class="text-[#555] hover:text-white w-9 h-9 flex items-center justify-center rounded-lg hover:bg-[#252525]">✕</button>
+          </div>
+          <p class="text-xs text-[#888] leading-relaxed">Backloggd only lets real browsers in, so the export runs in yours. Do this once on a computer (Chrome):</p>
+          <ol class="text-xs text-[#bbb] leading-relaxed list-decimal pl-5 space-y-1.5">
+            <li>Open your profile at <span class="text-white">backloggd.com/u/{{ gameImport.username || 'yourname' }}</span>.</li>
+            <li><button @click="copyBackloggdScript" class="text-accent font-medium">{{ gameImport.copied ? 'Copied ✓' : 'Copy the export script' }}</button>,
+                then open the console (<span class="text-white">Cmd+Option+J</span> on a Mac), paste it and press Enter.
+                <span class="text-[#777]">If Chrome asks, type <code>allow pasting</code> first.</span></li>
+            <li>It saves <span class="text-white">backloggd-export.json</span> to your Downloads. Upload it here:</li>
+          </ol>
+          <label class="block">
+            <span class="sr-only">Export file</span>
+            <input type="file" accept=".json,application/json" @change="uploadBackloggdFile" :disabled="gameImport.busy"
+              class="block w-full text-xs text-[#999] file:mr-3 file:px-3 file:py-2 file:rounded-lg file:border-0 file:bg-accent file:text-white file:font-medium">
+          </label>
+          <p v-if="gameImport.busy" class="text-xs text-[#888]">Importing…</p>
           <p v-if="gameImport.result" class="text-xs text-lb">{{ gameImport.result }}</p>
           <p v-if="gameImport.error" class="text-xs text-red-300">{{ gameImport.error }}</p>
-          <button @click="runGameImport" :disabled="gameImport.busy || !gameImport.username.trim()"
-            class="w-full bg-accent hover:bg-[#0090c8] text-white py-2.5 rounded-lg text-sm font-semibold disabled:opacity-50">
-            {{ gameImport.busy ? 'Importing… (this can take a minute)' : 'Import' }}
-          </button>
+          <p class="text-[11px] text-[#555]">Played games land in the year you last played them; undated ones go to “When did you play these?”. Importing again later just adds what’s new.</p>
         </div>
       </div>
     </transition>
@@ -2109,26 +2121,42 @@ createApp({
       gameSheet.value = null;
     }
 
+    let backloggdScript = '';
     function openGameImport() {
-      gameImport.value = { username: gameStatus.value?.backloggd_username || '', busy: false, result: '', error: '' };
+      gameImport.value = { username: gameStatus.value?.backloggd_username || '', busy: false, result: '', error: '', copied: false };
+      // Fetch the script now, so the copy happens straight from the tap (Safari requires that).
+      fetch('/static/backloggd-export.js').then(r => r.text()).then(t => { backloggdScript = t; });
     }
 
-    async function runGameImport() {
+    async function copyBackloggdScript() {
+      try {
+        await navigator.clipboard.writeText(backloggdScript || await (await fetch('/static/backloggd-export.js')).text());
+        gameImport.value.copied = true;
+      } catch (e) {
+        window.open('/static/backloggd-export.js', '_blank');   // fall back to showing it to copy by hand
+      }
+    }
+
+    async function uploadBackloggdFile(event) {
+      const file = event.target.files?.[0];
+      if (!file) return;
       const imp = gameImport.value;
       imp.busy = true; imp.error = ''; imp.result = '';
       try {
-        const res = await fetch('/games/import/backloggd', {
-          method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ username: imp.username.trim() }),
-        });
+        const fd = new FormData();
+        fd.append('file', file);
+        const res = await fetch('/games/import/backloggd-file', { method: 'POST', body: fd });
         const data = await res.json().catch(() => ({}));
         if (!res.ok) throw new Error(data.detail || res.statusText);
         imp.result = `Added ${data.added} games (${data.played_found} played, ${data.playing_found} playing).` +
+                     (data.already_had ? ` ${data.already_had} were already here.` : '') +
                      (data.needs_a_year ? ` ${data.needs_a_year} need a year.` : '');
         await fetchGames();
       } catch (e) {
         imp.error = e.message;
       } finally {
         imp.busy = false;
+        event.target.value = '';
       }
     }
 
@@ -2400,7 +2428,7 @@ createApp({
       games, gamesLoading, gameStatus, gameSheet, gameQuery, gameResults, gameSearching, gameSearchError, gameSaving, gameImport,
       recentYears, olderYears, gamesByYear, gameYearsDesc, gamesNeedingYear,
       openGameAdd, openGameEdit, changeGameCover, searchGames, pickGame, toggleGameYear, saveGame, deleteGame,
-      openGameImport, runGameImport, yearSpan,
+      openGameImport, copyBackloggdScript, uploadBackloggdFile, yearSpan,
       detail, editing, saving, coverView, form,
       showAdd, addMode, addUpc, addTitle, addYear, addBlurayUrl, addLoading, addError, addPreview, parseBlurayId,
       addSearchTitle, addSearchYear, searchResults, searchLoading, selectedSearchId, searchBluray, selectSearchResult,

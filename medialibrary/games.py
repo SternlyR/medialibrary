@@ -78,7 +78,7 @@ async def search_igdb(query: str, limit: int = 15) -> list[dict]:
 
 # ── Backloggd import ─────────────────────────────────────────────────────────
 
-_DATE = re.compile(r"\b(Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Sept|Oct|Nov|Dec)[a-z]*\.?\s+\d{1,2},\s+((?:19|20)\d{2})\b")
+_DATE = re.compile(r"\b(Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Sept|Oct|Nov|Dec)[a-z]*\.?\s+\d{1,2},\s+((?:19|20)\d{2})(?!\d)")
 
 
 def _big_cover(src: str) -> Optional[str]:
@@ -143,6 +143,9 @@ def fetch_backloggd(username: str, max_pages: int = 30) -> dict:
         seen: set = set()
         for page in range(1, max_pages + 1):
             status, html = _fetch(base if page == 1 else f"{base}?page={page}")
+            if "anubis" in html[:20000].lower() or "not a bot" in html[:5000].lower():
+                raise RuntimeError("Backloggd answered with its bot check (Anubis), which only a real browser "
+                                   "can pass. Use the export script and upload the file instead.")
             if status != 200:
                 if page == 1:
                     raise RuntimeError(f"Backloggd returned HTTP {status} for the {name} list")

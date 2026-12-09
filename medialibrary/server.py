@@ -1735,12 +1735,47 @@ async def games_delete(game_id: int):
             await session.commit()
 
 
-@app.post("/games/import/backloggd", summary="One-time import of a public Backloggd profile")
+async def _merge_backloggd(lists: dict) -> dict:
+    """Add Backloggd played/playing items to the diary; re-importing adds no duplicates."""
+    from medialibrary.database import Game, GameYear
+    from medialibrary.reference import norm_title
+    this_year = datetime.utcnow().year
+    engine = await get_engine()
+    added = updated = 0
+    async with await get_session(engine) as session:
+        existing = {norm_title(g.title): g for g in await _load_games(session)}
+        for name in ("played", "playing"):
+            for item in lists.get(name) or []:
+                title = str(item.get("title") or "").strip()[:500]
+                if not title:
+                    continue
+                key = norm_title(title)
+                cover = item.get("cover_url")
+                cover = cover if isinstance(cover, str) and cover.startswith("https://images.igdb.com/") else None
+                game = existing.get(key)
+                if game is None:
+                    game = Game(title=title, cover_url=cover, source="backloggd")
+                    game.years = []
+                    session.add(game)
+                    existing[key] = game
+                    added += 1
+                else:
+                    updated += 1
+                    if not game.cover_url and cover:
+                        game.cover_url = cover
+                year = item.get("year")
+                if isinstance(year, int) and 1970 <= year <= this_year + 1 and year not in {y.year for y in game.years}:
+                    game.years.append(GameYear(year=year))
+        await session.commit()
+        games = await _load_games(session)
+    return {"played_found": len(lists.get("played") or []), "playing_found": len(lists.get("playing") or []),
+            "added": added, "already_had": updated, "needs_a_year": sum(1 for g in games if not g.years)}
+
+
+@app.post("/games/import/backloggd", summary="Import a public Backloggd profile by fetching it from the server")
 async def games_import_backloggd(req: BackloggdImportRequest):
     import asyncio
-    from medialibrary.database import Game, GameYear
     from medialibrary.games import fetch_backloggd
-    from medialibrary.reference import norm_title
     username = (req.username or settings.backloggd_username or "").strip()
     if not username:
         raise HTTPException(400, "Give a Backloggd username (or set BACKLOGGD_USERNAME in .env).")
@@ -1749,33 +1784,23 @@ async def games_import_backloggd(req: BackloggdImportRequest):
     except Exception as e:
         raise HTTPException(502, f"Couldn't read Backloggd: {e}")
     if not lists.get("played") and not lists.get("playing"):
-        raise HTTPException(502, "Found no games on the Backloggd pages - the page layout may have changed. "
-                                 "A copy was saved in data/backloggd_*_debug.html on the server.")
-    engine = await get_engine()
-    added = updated = 0
-    async with await get_session(engine) as session:
-        existing = {norm_title(g.title): g for g in await _load_games(session)}
-        for name in ("played", "playing"):
-            for item in lists.get(name, []):
-                key = norm_title(item["title"])
-                game = existing.get(key)
-                if game is None:
-                    game = Game(title=item["title"], cover_url=item.get("cover_url"), source="backloggd")
-                    game.years = []
-                    session.add(game)
-                    existing[key] = game
-                    added += 1
-                else:
-                    updated += 1
-                    if not game.cover_url and item.get("cover_url"):
-                        game.cover_url = item["cover_url"]
-                if item.get("year") and item["year"] not in {y.year for y in game.years}:
-                    game.years.append(GameYear(year=item["year"]))
-        await session.commit()
-        games = await _load_games(session)
-    return {"username": username, "played_found": len(lists.get("played", [])),
-            "playing_found": len(lists.get("playing", [])), "added": added, "already_had": updated,
-            "needs_a_year": sum(1 for g in games if not g.years)}
+        raise HTTPException(502, "Found no games on the Backloggd pages. A copy was saved in "
+                                 "data/backloggd_*_debug.html on the server.")
+    return {"username": username, **await _merge_backloggd(lists)}
+
+
+@app.post("/games/import/backloggd-file", summary="Import the file made by the Backloggd export script")
+async def games_import_backloggd_file(file: UploadFile = File(...)):
+    raw = await file.read()
+    try:
+        data = json.loads(raw.decode("utf-8-sig"))
+    except (UnicodeDecodeError, json.JSONDecodeError):
+        raise HTTPException(400, "That isn't the export file - it should be backloggd-export.json.")
+    if not isinstance(data, dict) or not isinstance(data.get("played", []), list) or not isinstance(data.get("playing", []), list):
+        raise HTTPException(400, "That file doesn't look like a Backloggd export from the script.")
+    if not data.get("played") and not data.get("playing"):
+        raise HTTPException(400, "The export file has no games in it.")
+    return {"username": data.get("username"), **await _merge_backloggd(data)}
 
 
 # ── Ask the Library (Claude chat over the reference library) ──────────────────
