@@ -1705,3 +1705,37 @@ if _FRONTEND.exists():
     @app.get("/scan", include_in_schema=False)
     async def serve_scan():
         return FileResponse(str(_FRONTEND / "scan.html"), headers=_NO_CACHE)
+
+    # App icons for home screens and installed web apps, generated from
+    # frontend/logo.png (which lives on the server, not in git).
+    _ICON_SIZES = {180, 192, 512}
+    _icon_cache: dict = {}
+
+    @app.get("/icon-{size}.png", include_in_schema=False)
+    async def serve_icon(size: int):
+        from fastapi.responses import Response
+        logo = _FRONTEND / "logo.png"
+        if size not in _ICON_SIZES or not logo.exists():
+            raise HTTPException(404)
+        key = (size, logo.stat().st_mtime)
+        if key not in _icon_cache:
+            from PIL import Image
+            src = Image.open(logo).convert("RGBA")
+            src.thumbnail((size, size), Image.LANCZOS)
+            icon = Image.new("RGBA", (size, size), (16, 16, 16, 255))   # app background #101010
+            icon.alpha_composite(src, ((size - src.width) // 2, (size - src.height) // 2))
+            buf = io.BytesIO()
+            icon.convert("RGB").save(buf, "PNG")
+            _icon_cache[key] = buf.getvalue()
+        return Response(_icon_cache[key], media_type="image/png",
+                        headers={"Cache-Control": "public, max-age=86400"})
+
+    @app.get("/manifest.webmanifest", include_in_schema=False)
+    async def serve_manifest():
+        from fastapi.responses import JSONResponse
+        return JSONResponse({
+            "name": "Media Library", "short_name": "Media Library",
+            "start_url": "/", "scope": "/", "display": "standalone",
+            "background_color": "#101010", "theme_color": "#101010",
+            "icons": [{"src": f"/icon-{n}.png", "sizes": f"{n}x{n}", "type": "image/png"} for n in (192, 512)],
+        }, media_type="application/manifest+json")
