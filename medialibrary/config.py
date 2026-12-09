@@ -31,6 +31,12 @@ class Settings(BaseSettings):
     # Letterboxd (no API key required — public profile scraping)
     letterboxd_username: str = ""
 
+    # Games diary: IGDB (covers/search) uses a free Twitch developer app
+    # (dev.twitch.tv/console/apps -> Register, then copy Client ID and a new secret)
+    twitch_client_id: str = ""
+    twitch_client_secret: str = ""
+    backloggd_username: str = ""
+
     # Anthropic API key for the "Ask" chat (console.anthropic.com -> API Keys)
     anthropic_api_key: str = ""
 

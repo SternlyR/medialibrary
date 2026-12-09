@@ -170,6 +170,33 @@ class StreamingTitle(Base):
     year = Column(Integer)
 
 
+class Game(Base):
+    """A game in the play diary (not a collection item)."""
+    __tablename__ = "games"
+
+    id = Column(Integer, primary_key=True, autoincrement=True)
+    title = Column(String(500), nullable=False)
+    release_year = Column(Integer)
+    igdb_id = Column(Integer, index=True)
+    cover_url = Column(String(1000))
+    note = Column(Text)
+    source = Column(String(50))          # "manual", "backloggd"
+    created_at = Column(DateTime, default=datetime.utcnow)
+
+    years = relationship("GameYear", back_populates="game", cascade="all, delete-orphan")
+
+
+class GameYear(Base):
+    """A year the user played a game; a game can span several."""
+    __tablename__ = "game_years"
+
+    id = Column(Integer, primary_key=True, autoincrement=True)
+    game_id = Column(Integer, ForeignKey("games.id"), nullable=False, index=True)
+    year = Column(Integer, nullable=False)
+
+    game = relationship("Game", back_populates="years")
+
+
 class AppMeta(Base):
     __tablename__ = "app_meta"
 

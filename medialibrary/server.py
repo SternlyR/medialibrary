@@ -1626,6 +1626,158 @@ async def streaming_sync():
         return await sync_streaming(session)
 
 
+# ── Games diary ──────────────────────────────────────────────────────────────
+
+class GameRequest(BaseModel):
+    title: Optional[str] = None
+    years: Optional[list[int]] = None
+    note: Optional[str] = None
+    igdb_id: Optional[int] = None
+    cover_url: Optional[str] = None
+    release_year: Optional[int] = None
+
+
+class BackloggdImportRequest(BaseModel):
+    username: Optional[str] = None
+
+
+def _game_dict(g) -> dict:
+    return {"id": g.id, "title": g.title, "release_year": g.release_year, "igdb_id": g.igdb_id,
+            "cover_url": g.cover_url, "note": g.note, "years": sorted({y.year for y in g.years})}
+
+
+def _clean_years(years) -> list[int]:
+    this_year = datetime.utcnow().year
+    return sorted({int(y) for y in years or [] if 1970 <= int(y) <= this_year + 1})
+
+
+async def _load_games(session):
+    from sqlalchemy.orm import selectinload
+    from medialibrary.database import Game
+    return (await session.execute(select(Game).options(selectinload(Game.years)))).scalars().all()
+
+
+@app.get("/games/status", summary="Whether game covers/search and the Backloggd import are set up")
+async def games_status():
+    from medialibrary.games import igdb_configured
+    return {"igdb": igdb_configured(), "backloggd_username": settings.backloggd_username or None}
+
+
+@app.get("/games/search", summary="Search IGDB for a game (title, year, cover)")
+async def games_search(q: str = Query(..., min_length=1)):
+    from medialibrary.games import igdb_configured, search_igdb
+    import httpx
+    if not igdb_configured():
+        raise HTTPException(400, "Add TWITCH_CLIENT_ID and TWITCH_CLIENT_SECRET to .env for game search and covers.")
+    try:
+        return await search_igdb(q)
+    except httpx.HTTPStatusError as e:
+        raise HTTPException(502, f"IGDB error ({e.response.status_code}) - check the Twitch client ID and secret.")
+    except httpx.HTTPError as e:
+        raise HTTPException(502, f"Couldn't reach IGDB: {e}")
+
+
+@app.get("/games", summary="All games in the diary")
+async def games_list():
+    engine = await get_engine()
+    async with await get_session(engine) as session:
+        return [_game_dict(g) for g in await _load_games(session)]
+
+
+@app.post("/games", status_code=201, summary="Add a game to the diary")
+async def games_add(req: GameRequest):
+    from medialibrary.database import Game, GameYear
+    if not (req.title or "").strip():
+        raise HTTPException(400, "Title is required")
+    engine = await get_engine()
+    async with await get_session(engine) as session:
+        game = Game(title=req.title.strip(), igdb_id=req.igdb_id, cover_url=req.cover_url,
+                    release_year=req.release_year, note=(req.note or "").strip() or None, source="manual")
+        game.years = [GameYear(year=y) for y in _clean_years(req.years)]
+        session.add(game)
+        await session.commit()
+        await session.refresh(game, ["years"])
+        return _game_dict(game)
+
+
+@app.patch("/games/{game_id}", summary="Edit a game: years, note, title or cover")
+async def games_edit(game_id: int, req: GameRequest):
+    from sqlalchemy.orm import selectinload
+    from medialibrary.database import Game, GameYear
+    engine = await get_engine()
+    async with await get_session(engine) as session:
+        game = (await session.execute(
+            select(Game).where(Game.id == game_id).options(selectinload(Game.years))
+        )).scalar_one_or_none()
+        if not game:
+            raise HTTPException(404, "Game not found")
+        data = req.model_dump(exclude_unset=True)
+        if "years" in data:
+            game.years = [GameYear(year=y) for y in _clean_years(data.pop("years"))]
+        if "note" in data:
+            game.note = (data.pop("note") or "").strip() or None
+        for k in ("title", "igdb_id", "cover_url", "release_year"):
+            if k in data and data[k] is not None:
+                setattr(game, k, data[k])
+        await session.commit()
+        await session.refresh(game, ["years"])
+        return _game_dict(game)
+
+
+@app.delete("/games/{game_id}", status_code=204, summary="Remove a game from the diary")
+async def games_delete(game_id: int):
+    from medialibrary.database import Game
+    engine = await get_engine()
+    async with await get_session(engine) as session:
+        game = await session.get(Game, game_id)
+        if game:
+            await session.delete(game)
+            await session.commit()
+
+
+@app.post("/games/import/backloggd", summary="One-time import of a public Backloggd profile")
+async def games_import_backloggd(req: BackloggdImportRequest):
+    import asyncio
+    from medialibrary.database import Game, GameYear
+    from medialibrary.games import fetch_backloggd
+    from medialibrary.reference import norm_title
+    username = (req.username or settings.backloggd_username or "").strip()
+    if not username:
+        raise HTTPException(400, "Give a Backloggd username (or set BACKLOGGD_USERNAME in .env).")
+    try:
+        lists = await asyncio.to_thread(fetch_backloggd, username)
+    except Exception as e:
+        raise HTTPException(502, f"Couldn't read Backloggd: {e}")
+    if not lists.get("played") and not lists.get("playing"):
+        raise HTTPException(502, "Found no games on the Backloggd pages - the page layout may have changed. "
+                                 "A copy was saved in data/backloggd_*_debug.html on the server.")
+    engine = await get_engine()
+    added = updated = 0
+    async with await get_session(engine) as session:
+        existing = {norm_title(g.title): g for g in await _load_games(session)}
+        for name in ("played", "playing"):
+            for item in lists.get(name, []):
+                key = norm_title(item["title"])
+                game = existing.get(key)
+                if game is None:
+                    game = Game(title=item["title"], cover_url=item.get("cover_url"), source="backloggd")
+                    game.years = []
+                    session.add(game)
+                    existing[key] = game
+                    added += 1
+                else:
+                    updated += 1
+                    if not game.cover_url and item.get("cover_url"):
+                        game.cover_url = item["cover_url"]
+                if item.get("year") and item["year"] not in {y.year for y in game.years}:
+                    game.years.append(GameYear(year=item["year"]))
+        await session.commit()
+        games = await _load_games(session)
+    return {"username": username, "played_found": len(lists.get("played", [])),
+            "playing_found": len(lists.get("playing", [])), "added": added, "already_had": updated,
+            "needs_a_year": sum(1 for g in games if not g.years)}
+
+
 # ── Ask the Library (Claude chat over the reference library) ──────────────────
 
 class AskRequest(BaseModel):
