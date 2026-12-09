@@ -1694,10 +1694,14 @@ _FRONTEND = Path(__file__).parent.parent / "frontend"
 if _FRONTEND.exists():
     app.mount("/static", StaticFiles(directory=str(_FRONTEND)), name="static")
 
+    # Always revalidate the pages, so home-screen shortcuts (which have no
+    # reload button) pick up updates when reopened.
+    _NO_CACHE = {"Cache-Control": "no-cache"}
+
     @app.get("/", include_in_schema=False)
     async def serve_ui():
-        return FileResponse(str(_FRONTEND / "index.html"))
+        return FileResponse(str(_FRONTEND / "index.html"), headers=_NO_CACHE)
 
     @app.get("/scan", include_in_schema=False)
     async def serve_scan():
-        return FileResponse(str(_FRONTEND / "scan.html"))
+        return FileResponse(str(_FRONTEND / "scan.html"), headers=_NO_CACHE)
