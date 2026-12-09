@@ -8,7 +8,8 @@
   <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
   <title>Scan Disc – Media Library</title>
   <script src="https://cdn.tailwindcss.com"></script>
-  <script src="https://unpkg.com/html5-qrcode@2.3.8/html5-qrcode.min.js"></script>
+  <!-- ZXing-C++ compiled to WebAssembly: far better at 1D retail barcodes than the old JS decoder -->
+  <script src="https://cdn.jsdelivr.net/npm/zxing-wasm@3.1.7/dist/iife/reader/index.js"></script>
   <script>
     tailwind.config = {
       theme: { extend: { colors: { accent: '#00a4dc' } } }
@@ -21,20 +22,17 @@
       font-family: system-ui, -apple-system, sans-serif;
       margin: 0; overscroll-behavior: none;
     }
-    /* Suppress html5-qrcode's built-in UI chrome */
-    #camera-view > img { display: none !important; }
-    #camera-view video { width: 100% !important; height: 100% !important; object-fit: cover !important; }
-    #camera-view > div > span { display: none !important; }
+    #camera-view video { width: 100%; height: 100%; object-fit: cover; display: block; }
 
     @keyframes scan-line {
-      0%   { top: 36%; }
-      50%  { top: 62%; }
-      100% { top: 36%; }
+      0%   { top: 30%; }
+      50%  { top: 69%; }
+      100% { top: 30%; }
     }
     .scan-line {
       position: absolute;
-      left: 1rem;
-      right: 1rem;
+      left: 7%;
+      right: 7%;
       width: auto;
       height: 2px;
       background: linear-gradient(90deg, transparent, #00a4dc, transparent);
@@ -78,7 +76,7 @@
 
   <!-- Viewfinder -->
   <div id="viewfinder" class="relative rounded-2xl overflow-hidden bg-[#161616] shadow-inner" style="aspect-ratio: 4/3">
-    <!-- html5-qrcode renders into this div -->
+    <!-- the camera <video> is placed here -->
     <div id="camera-view" class="absolute inset-0"></div>
 
     <!-- Idle placeholder -->
@@ -94,17 +92,16 @@
       <p class="text-sm">Align barcode in frame</p>
     </div>
 
-    <!-- Scanning overlay (shown while active) -->
+    <!-- Scanning overlay (shown while active). #scan-guide is the area that gets decoded. -->
     <div id="cam-overlay" class="hidden absolute inset-0 pointer-events-none">
-      <!-- dim top and bottom thirds -->
-      <div class="absolute inset-x-0 top-0 bg-black/50" style="height:35%"></div>
-      <div class="absolute inset-x-0 bottom-0 bg-black/50" style="height:35%"></div>
-      <!-- scan strip outline -->
-      <div class="absolute inset-x-4" style="top:35%;height:30%;border:2px solid #00a4dc;border-radius:6px;"></div>
-      <!-- animated scan line inside the strip -->
+      <div class="absolute inset-x-0 top-0 bg-black/45" style="height:28%"></div>
+      <div class="absolute inset-x-0 bottom-0 bg-black/45" style="height:28%"></div>
+      <div id="scan-guide" class="absolute" style="left:6%;right:6%;top:28%;height:44%;border:2px solid #00a4dc;border-radius:8px;"></div>
       <div class="scan-line"></div>
     </div>
   </div>
+
+  <p id="scan-hint" class="hidden -mt-1 text-center text-xs text-[#888] leading-relaxed"></p>
 
   <!-- Camera controls: zoom + torch (shown only when scanning and device supports them) -->
   <div id="cam-controls" style="display:none" class="flex items-center justify-center gap-3">
@@ -296,13 +293,11 @@
 </div>
 
 <!-- ── HIDDEN CONTAINER for photo scanning ── -->
-<div id="_photo_reader" style="position:fixed;top:-9999px;left:-9999px;width:1px;height:1px;overflow:hidden;"></div>
 
 <script>
 'use strict';
 
 // ── State ──────────────────────────────────────────────────────────────────
-let scanner              = null;
 let scanning             = false;
 let sessionCount         = 0;
 let currentData          = null;
@@ -317,14 +312,23 @@ let zoomCurrent    = 1.0;
 let zoomMin        = 1.0;
 let zoomMax        = 1.0;
 
-const BARCODE_FORMATS = [
-  Html5QrcodeSupportedFormats.UPC_A,
-  Html5QrcodeSupportedFormats.UPC_E,
-  Html5QrcodeSupportedFormats.EAN_13,
-  Html5QrcodeSupportedFormats.EAN_8,
-  Html5QrcodeSupportedFormats.CODE_128,
-  Html5QrcodeSupportedFormats.CODE_39,
-];
+// EANUPC covers UPC-A, UPC-E, EAN-13 and EAN-8 - everything printed on disc cases.
+const READER_OPTS = { formats: ['EANUPC'], tryHarder: true, maxNumberOfSymbols: 1 };
+const HINT_DEFAULT = 'Hold the case 8–12 in (20–30 cm) away so it’s sharp. The barcode only needs to be inside the box — it doesn’t have to fill it.';
+const HINT_STUCK   = 'Not catching it? Move back a little until the bars look crisp, keep them inside the box, and avoid glare from overhead light (tilt the case slightly).';
+
+let stream      = null;
+let loopTimer   = null;
+let hintTimer   = null;
+let frameNo     = 0;
+const work      = document.createElement('canvas');
+const workCtx   = work.getContext('2d', { willReadFrequently: true });
+
+// A disc UPC-A is often reported as EAN-13 with a leading 0; keep the 12-digit form.
+function normalizeCode(r) {
+  const t = (r.text || '').replace(/\D/g, '');
+  return (t.length === 13 && t.startsWith('0')) ? t.slice(1) : t;
+}
 
 // ── Sections ───────────────────────────────────────────────────────────────
 const $ = id => document.getElementById(id);
@@ -358,51 +362,95 @@ async function toggleScan() {
 async function startScan() {
   if (!window.isSecureContext) return;
   hideError();
-
-  // Clear any previous scanner state so html5-qrcode gets a clean element
-  $('camera-view').innerHTML = '';
-  scanner = new Html5Qrcode('camera-view');
   try {
-    await scanner.start(
-      { facingMode: 'environment' },
-      {
-        fps: 20,
-        formatsToSupport: BARCODE_FORMATS,
-        experimentalFeatures: { useBarCodeDetectorIfSupported: true },
-        videoConstraints: { facingMode: 'environment', width: { ideal: 1280 }, height: { ideal: 720 } },
-      },
-      onDetected,
-      () => {}
-    );
-
-    scanning = true;
-    $('cam-idle').style.display    = 'none';
-    $('cam-overlay').classList.remove('hidden');
-    $('btn-scan-label').textContent = 'Stop';
-    $('btn-scan').classList.replace('bg-accent', 'bg-[#2a2a2a]');
-    $('btn-scan').classList.replace('hover:bg-[#0090c8]', 'hover:bg-[#333]');
-    $('btn-scan').classList.add('text-[#aaa]');
-    $('btn-scan').classList.remove('text-white');
-
-    setTimeout(checkCameraCapabilities, 250);
-
+    stream = await navigator.mediaDevices.getUserMedia({
+      audio: false,
+      video: { facingMode: { ideal: 'environment' }, width: { ideal: 1920 }, height: { ideal: 1080 } },
+    });
   } catch (e) {
-    scanner = null;
     const name = e?.name || '';
     if (name === 'NotAllowedError' || name === 'PermissionDeniedError') {
       showError('Camera access denied — tap Allow when the browser asks for permission, then try again.');
     } else {
       showError(`Camera error: ${e?.message || e} (${name || 'unknown'})`);
     }
+    return;
   }
+
+  const video = document.createElement('video');
+  video.setAttribute('playsinline', '');   // iOS: don't go fullscreen
+  video.muted = true;
+  video.srcObject = stream;
+  $('camera-view').innerHTML = '';
+  $('camera-view').appendChild(video);
+  try { await video.play(); } catch (_) {}
+
+  scanning = true;
+  frameNo = 0;
+  $('cam-idle').style.display    = 'none';
+  $('cam-overlay').classList.remove('hidden');
+  $('scan-hint').textContent = HINT_DEFAULT;
+  $('scan-hint').classList.remove('hidden');
+  $('btn-scan-label').textContent = 'Stop';
+  $('btn-scan').classList.replace('bg-accent', 'bg-[#2a2a2a]');
+  $('btn-scan').classList.replace('hover:bg-[#0090c8]', 'hover:bg-[#333]');
+  $('btn-scan').classList.add('text-[#aaa]');
+  $('btn-scan').classList.remove('text-white');
+
+  clearTimeout(hintTimer);
+  hintTimer = setTimeout(() => { if (scanning) $('scan-hint').textContent = HINT_STUCK; }, 7000);
+  setTimeout(checkCameraCapabilities, 250);
+  scanLoop();
+}
+
+// Map an on-screen element to the matching rectangle in video pixels
+// (the video is shown with object-fit: cover, so it is scaled and cropped).
+function videoRectFor(video, elem) {
+  const box = $('camera-view').getBoundingClientRect();
+  const vw = video.videoWidth, vh = video.videoHeight;
+  const scale = Math.max(box.width / vw, box.height / vh);
+  const ox = (box.width - vw * scale) / 2, oy = (box.height - vh * scale) / 2;
+  const r = (elem || $('camera-view')).getBoundingClientRect();
+  let x0 = (r.left - box.left - ox) / scale, y0 = (r.top - box.top - oy) / scale;
+  let x1 = (r.right - box.left - ox) / scale, y1 = (r.bottom - box.top - oy) / scale;
+  x0 = Math.max(0, x0); y0 = Math.max(0, y0); x1 = Math.min(vw, x1); y1 = Math.min(vh, y1);
+  return [x0, y0, x1 - x0, y1 - y0];
+}
+
+async function scanLoop() {
+  if (!scanning) return;
+  const video = document.querySelector('#camera-view video');
+  if (video && video.readyState >= 2 && video.videoWidth) {
+    try {
+      // Mostly decode the guide box at full camera resolution; every third frame
+      // try the whole visible view in case the barcode is held off-centre.
+      const [sx, sy, sw, sh] = videoRectFor(video, frameNo++ % 3 === 2 ? null : $('scan-guide'));
+      if (sw > 20 && sh > 20) {
+        work.width = Math.round(sw); work.height = Math.round(sh);
+        workCtx.drawImage(video, sx, sy, sw, sh, 0, 0, work.width, work.height);
+        const results = await ZXingWASM.readBarcodes(workCtx.getImageData(0, 0, work.width, work.height), READER_OPTS);
+        const hit = results.find(r => r.isValid && r.text);
+        if (hit && scanning) {
+          navigator.vibrate?.(60);
+          await onDetected(normalizeCode(hit));
+          return;
+        }
+      }
+    } catch (_) { /* keep scanning */ }
+  }
+  loopTimer = setTimeout(scanLoop, 30);
 }
 
 async function stopScan() {
-  if (scanner) {
-    try { await scanner.stop(); } catch (_) {}
-    scanner = null;
-  }
   scanning = false;
+  clearTimeout(loopTimer);
+  clearTimeout(hintTimer);
+  if (stream) {
+    stream.getTracks().forEach(t => t.stop());
+    stream = null;
+  }
+  $('camera-view').innerHTML = '';
+  $('scan-hint').classList.add('hidden');
   $('cam-idle').style.display    = '';
   $('cam-overlay').classList.add('hidden');
   $('btn-scan-label').textContent = 'Start Scanning';
@@ -423,6 +471,9 @@ async function stopScan() {
   $('btn-torch').classList.add('text-[#777]', 'border-[#2a2a2a]');
 }
 
+// Release the camera when the app goes to the background.
+document.addEventListener('visibilitychange', () => { if (document.hidden && scanning) stopScan(); });
+
 async function onDetected(upc) {
   if (!scanning) return;
   await stopScan();
@@ -430,6 +481,23 @@ async function onDetected(upc) {
 }
 
 // ── Photo capture ──────────────────────────────────────────────────────────
+// Whole photo first, then centre crops: a barcode that is small in the frame
+// reads far more reliably once the surrounding case is cropped away.
+async function readPhoto(file) {
+  const valid = rs => rs.find(r => r.isValid && r.text);
+  let hit = valid(await ZXingWASM.readBarcodes(file, READER_OPTS));
+  if (hit) return hit;
+  const img = await createImageBitmap(file);
+  for (const [fw, fh] of [[0.6, 0.5], [0.85, 0.7], [0.4, 0.3]]) {
+    const sw = img.width * fw, sh = img.height * fh;
+    work.width = Math.round(sw); work.height = Math.round(sh);
+    workCtx.drawImage(img, (img.width - sw) / 2, (img.height - sh) / 2, sw, sh, 0, 0, work.width, work.height);
+    hit = valid(await ZXingWASM.readBarcodes(workCtx.getImageData(0, 0, work.width, work.height), READER_OPTS));
+    if (hit) return hit;
+  }
+  return null;
+}
+
 async function scanFromPhoto(input) {
   const file = input.files?.[0];
   if (!file) return;
@@ -439,12 +507,12 @@ async function scanFromPhoto(input) {
   $('loading-text').textContent = 'Reading barcode from photo…';
 
   try {
-    const photoScanner = new Html5Qrcode('_photo_reader');
-    const upc = await photoScanner.scanFile(file, /* showImage= */ false);
-    await handleUpc(upc);
+    const hit = await readPhoto(file);
+    if (!hit) throw new Error('none');
+    await handleUpc(normalizeCode(hit));
   } catch (_) {
     showSection('scanner');
-    showError('No barcode found. Ensure the barcode is well-lit and fills the frame.');
+    showError('No barcode found in the photo. Take it from 8–12 in away so the bars are sharp, without glare.');
   }
 }
 
@@ -758,6 +826,10 @@ async function checkCameraCapabilities() {
 
     let anyControl = false;
 
+    if (Array.isArray(caps.focusMode) && caps.focusMode.includes('continuous')) {
+      try { await track.applyConstraints({ advanced: [{ focusMode: 'continuous' }] }); } catch (_) {}
+    }
+
     if (caps.torch) {
       torchSupported = true;
       $('btn-torch').style.display = 'flex';
@@ -771,16 +843,12 @@ async function checkCameraCapabilities() {
       $('zoom-controls').style.display = 'flex';
       anyControl = true;
 
-      // If the device has a wide/macro lens (zoom min < 1.0, e.g. 0.5× ultrawide
-      // on iPhone Pro), engage it immediately so the camera starts in close-focus
-      // mode rather than waiting for the auto-switch when held near a barcode.
-      if (zoomMin < 1.0) {
-        zoomCurrent = zoomMin;
-        const track = getCameraTrack();
-        await track?.applyConstraints({ advanced: [{ zoom: zoomMin }] });
-      } else {
-        zoomCurrent = 1.0;
-      }
+      // Start at 2× where available: the barcode looks big while the phone
+      // stays 8–12 in back, inside the main camera's focus range. (Starting on
+      // the 0.5× ultra-wide made barcodes tiny and forced very close, unstable
+      // macro focus.)
+      zoomCurrent = Math.max(zoomMin, Math.min(zoomMax, 2.0));
+      await getCameraTrack()?.applyConstraints({ advanced: [{ zoom: zoomCurrent }] });
       $('zoom-label').textContent = `${zoomCurrent.toFixed(1)}×`;
     }
 
