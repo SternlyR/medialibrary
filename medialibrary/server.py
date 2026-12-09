@@ -21,6 +21,7 @@ from __future__ import annotations
 import csv
 import io
 import json
+import re
 from datetime import datetime
 from typing import Optional
 
@@ -1635,6 +1636,8 @@ class GameRequest(BaseModel):
     igdb_id: Optional[int] = None
     cover_url: Optional[str] = None
     release_year: Optional[int] = None
+    finished: Optional[bool] = None
+    finished_on: Optional[str] = None   # "YYYY" or "YYYY-MM"
 
 
 class BackloggdImportRequest(BaseModel):
@@ -1643,7 +1646,13 @@ class BackloggdImportRequest(BaseModel):
 
 def _game_dict(g) -> dict:
     return {"id": g.id, "title": g.title, "release_year": g.release_year, "igdb_id": g.igdb_id,
-            "cover_url": g.cover_url, "note": g.note, "years": sorted({y.year for y in g.years})}
+            "cover_url": g.cover_url, "note": g.note, "years": sorted({y.year for y in g.years}),
+            "finished": bool(g.finished), "finished_on": g.finished_on}
+
+
+def _clean_finished_on(value) -> Optional[str]:
+    m = re.fullmatch(r"((?:19|20)\d{2})(?:-(0[1-9]|1[0-2]))?", (value or "").strip())
+    return m.group(0) if m else None
 
 
 def _clean_years(years) -> list[int]:
@@ -1692,7 +1701,9 @@ async def games_add(req: GameRequest):
     engine = await get_engine()
     async with await get_session(engine) as session:
         game = Game(title=req.title.strip(), igdb_id=req.igdb_id, cover_url=req.cover_url,
-                    release_year=req.release_year, note=(req.note or "").strip() or None, source="manual")
+                    release_year=req.release_year, note=(req.note or "").strip() or None, source="manual",
+                    finished=1 if req.finished else 0,
+                    finished_on=_clean_finished_on(req.finished_on) if req.finished else None)
         game.years = [GameYear(year=y) for y in _clean_years(req.years)]
         session.add(game)
         await session.commit()
@@ -1716,6 +1727,13 @@ async def games_edit(game_id: int, req: GameRequest):
             game.years = [GameYear(year=y) for y in _clean_years(data.pop("years"))]
         if "note" in data:
             game.note = (data.pop("note") or "").strip() or None
+        if "finished" in data:
+            game.finished = 1 if data.pop("finished") else 0
+            if not game.finished:
+                game.finished_on = None
+        if "finished_on" in data:
+            value = data.pop("finished_on")
+            game.finished_on = _clean_finished_on(value) if game.finished else None
         for k in ("title", "igdb_id", "cover_url", "release_year"):
             if k in data and data[k] is not None:
                 setattr(game, k, data[k])

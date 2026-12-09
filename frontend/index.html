@@ -587,13 +587,17 @@
         <span class="text-xs text-[#666]">{{ gamesNeedingYear.length }} · tap to add a year</span>
       </div>
       <div class="grid grid-cols-3 sm:grid-cols-5 lg:grid-cols-7 gap-3">
-        <button v-for="g in gamesNeedingYear" :key="'n' + g.id" @click="openGameEdit(g)" class="text-left group flex flex-col justify-start self-start">
-          <div class="aspect-[3/4] rounded-lg overflow-hidden bg-[#1c1c1c] ring-1 ring-[#3a3320] group-hover:ring-accent">
+        <div v-for="g in gamesNeedingYear" :key="'n' + g.id" class="flex flex-col self-start">
+        <button @click="openGameEdit(g)" class="text-left group flex flex-col justify-start">
+          <div class="relative aspect-[3/4] rounded-lg overflow-hidden bg-[#1c1c1c] ring-1 ring-[#3a3320] group-hover:ring-accent">
+            <span v-if="g.finished" class="absolute top-1.5 right-1.5 w-5 h-5 rounded-full bg-black/75 text-lb text-[11px] font-bold flex items-center justify-center" title="Finished">✓</span>
             <img v-if="g.cover_url" :src="g.cover_url" :alt="g.title" loading="lazy" class="w-full h-full object-cover">
             <div v-else class="w-full h-full flex items-center justify-center p-2 text-center text-xs text-[#888]">{{ g.title }}</div>
           </div>
           <p class="mt-1 text-[11px] text-[#aaa] leading-snug line-clamp-2">{{ g.title }}</p>
         </button>
+        <button @click="quickAddYear(g, thisYear)" class="mt-1 self-start text-[11px] px-2 py-0.5 rounded-md border border-[#3a3320] text-[#d8c07a] hover:bg-[#2a2516]">+ {{ thisYear }}</button>
+        </div>
       </div>
     </section>
 
@@ -604,12 +608,14 @@
       </div>
       <div class="grid grid-cols-3 sm:grid-cols-5 lg:grid-cols-7 gap-3">
         <button v-for="g in gamesByYear[y]" :key="y + '-' + g.id" @click="openGameEdit(g)" class="text-left group flex flex-col justify-start self-start">
-          <div class="aspect-[3/4] rounded-lg overflow-hidden bg-[#1c1c1c] shadow-lg ring-1 ring-transparent group-hover:ring-accent">
+          <div class="relative aspect-[3/4] rounded-lg overflow-hidden bg-[#1c1c1c] shadow-lg ring-1 ring-transparent group-hover:ring-accent">
+            <span v-if="g.finished" class="absolute top-1.5 right-1.5 w-5 h-5 rounded-full bg-black/75 text-lb text-[11px] font-bold flex items-center justify-center" title="Finished">✓</span>
             <img v-if="g.cover_url" :src="g.cover_url" :alt="g.title" loading="lazy" class="w-full h-full object-cover">
             <div v-else class="w-full h-full flex items-center justify-center p-2 text-center text-xs text-[#888]">{{ g.title }}</div>
           </div>
           <p class="mt-1 text-[11px] text-[#aaa] leading-snug line-clamp-2">{{ g.title }}</p>
           <p v-if="g.years.length > 1" class="text-[10px] text-[#555]">{{ yearSpan(g.years) }}</p>
+          <p v-if="g.finished" class="text-[10px] text-lb">Finished{{ g.finished_on ? ' ' + finishedLabel(g.finished_on) : '' }}</p>
         </button>
       </div>
     </section>
@@ -671,6 +677,26 @@
                   <option value="">Earlier…</option>
                   <option v-for="y in olderYears" :key="y" :value="y">{{ y }}</option>
                 </select>
+              </div>
+            </div>
+
+            <div>
+              <label class="text-[10px] text-[#555] uppercase tracking-wider block mb-1.5">Finished it? <span class="normal-case tracking-normal text-[#444]">(doesn’t change where it sits)</span></label>
+              <div class="flex flex-wrap items-center gap-2">
+                <button @click="toggleGameFinished"
+                  :class="['text-xs px-3 py-1.5 rounded-lg border', gameSheet.finished ? 'bg-[#10302a] border-[#2b6b5b] text-[#5fd3b4]' : 'border-[#333] text-[#999] hover:text-white']">
+                  {{ gameSheet.finished ? '✓ Finished' : 'Not finished' }}
+                </button>
+                <template v-if="gameSheet.finished">
+                  <select v-model="gameSheet.finYear" class="text-xs px-2 py-1.5 rounded-lg">
+                    <option value="">Year?</option>
+                    <option v-for="y in [...recentYears, ...olderYears]" :key="'f' + y" :value="String(y)">{{ y }}</option>
+                  </select>
+                  <select v-model="gameSheet.finMonth" class="text-xs px-2 py-1.5 rounded-lg" :disabled="!gameSheet.finYear">
+                    <option value="">Month (optional)</option>
+                    <option v-for="(m, i) in MONTHS" :key="m" :value="String(i + 1).padStart(2, '0')">{{ m }}</option>
+                  </select>
+                </template>
               </div>
             </div>
 
@@ -2041,9 +2067,23 @@ createApp({
       gameSheet.value = { mode: 'search' };
     }
 
+    const MONTHS = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
+    function finishedLabel(on) {
+      const [y, m] = (on || '').split('-');
+      return m ? `${MONTHS[+m - 1]} ${y}` : y;
+    }
+
     function openGameEdit(g) {
+      const [finYear, finMonth] = (g.finished_on || '').split('-');
       gameSheet.value = { mode: 'edit', id: g.id, title: g.title, cover_url: g.cover_url, igdb_id: g.igdb_id,
-                          release_year: g.release_year, years: [...g.years], note: g.note || '' };
+                          release_year: g.release_year, years: [...g.years], note: g.note || '',
+                          finished: g.finished, finYear: finYear || '', finMonth: finMonth || '' };
+    }
+
+    function toggleGameFinished() {
+      const g = gameSheet.value;
+      g.finished = !g.finished;
+      if (g.finished && !g.finYear && g.years.length) g.finYear = String(Math.max(...g.years));
     }
 
     function changeGameCover() {
@@ -2079,7 +2119,8 @@ createApp({
         return;
       }
       gameSheet.value = { mode: 'edit', title: r.title, cover_url: r.cover_url || null, igdb_id: r.igdb_id || null,
-                          release_year: r.release_year || null, years: [thisYear], note: '' };
+                          release_year: r.release_year || null, years: [thisYear], note: '',
+                          finished: false, finYear: '', finMonth: '' };
     }
 
     // "2017–2019" for consecutive years, otherwise a short list ("2010, 2026").
@@ -2087,6 +2128,12 @@ createApp({
       const consecutive = ys.every((y, i) => i === 0 || y === ys[i - 1] + 1);
       if (consecutive) return `${ys[0]}–${ys[ys.length - 1]}`;
       return ys.length <= 3 ? ys.join(', ') : `${ys[0]}, … ${ys[ys.length - 1]}`;
+    }
+
+    async function quickAddYear(g, year) {
+      const res = await fetch(`/games/${g.id}`, { method: 'PATCH', headers: { 'Content-Type': 'application/json' },
+                                                  body: JSON.stringify({ years: [...g.years, year] }) });
+      if (res.ok) { const saved = await res.json(); games.value = games.value.map(x => x.id === saved.id ? saved : x); }
     }
 
     function toggleGameYear(y) {
@@ -2098,7 +2145,8 @@ createApp({
       const g = gameSheet.value;
       gameSaving.value = true;
       try {
-        const body = { title: g.title, years: g.years, note: g.note, igdb_id: g.igdb_id, cover_url: g.cover_url, release_year: g.release_year };
+        const body = { title: g.title, years: g.years, note: g.note, igdb_id: g.igdb_id, cover_url: g.cover_url, release_year: g.release_year,
+                       finished: !!g.finished, finished_on: g.finished && g.finYear ? (g.finMonth ? `${g.finYear}-${g.finMonth}` : g.finYear) : null };
         const res = await fetch(g.id ? `/games/${g.id}` : '/games', {
           method: g.id ? 'PATCH' : 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body),
         });
@@ -2429,6 +2477,7 @@ createApp({
       recentYears, olderYears, gamesByYear, gameYearsDesc, gamesNeedingYear,
       openGameAdd, openGameEdit, changeGameCover, searchGames, pickGame, toggleGameYear, saveGame, deleteGame,
       openGameImport, copyBackloggdScript, uploadBackloggdFile, yearSpan,
+      MONTHS, finishedLabel, toggleGameFinished, quickAddYear, thisYear,
       detail, editing, saving, coverView, form,
       showAdd, addMode, addUpc, addTitle, addYear, addBlurayUrl, addLoading, addError, addPreview, parseBlurayId,
       addSearchTitle, addSearchYear, searchResults, searchLoading, selectedSearchId, searchBluray, selectSearchResult,

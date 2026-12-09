@@ -180,6 +180,8 @@ class Game(Base):
     igdb_id = Column(Integer, index=True)
     cover_url = Column(String(1000))
     note = Column(Text)
+    finished = Column(Integer, default=0)
+    finished_on = Column(String(10))     # "YYYY" or "YYYY-MM"; independent of the years played
     source = Column(String(50))          # "manual", "backloggd"
     created_at = Column(DateTime, default=datetime.utcnow)
 
@@ -248,6 +250,8 @@ async def init_db():
             "ALTER TABLE watchlist_items ADD COLUMN kind TEXT NOT NULL DEFAULT 'unseen'",
             "ALTER TABLE acquisition_items ADD COLUMN cover_url TEXT",
             "ALTER TABLE acquisition_items ADD COLUMN bluray_com_id INTEGER",
+            "ALTER TABLE games ADD COLUMN finished INTEGER DEFAULT 0",
+            "ALTER TABLE games ADD COLUMN finished_on TEXT",
         ]:
             try:
                 await conn.execute(text(col_sql))
