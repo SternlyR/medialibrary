@@ -678,6 +678,13 @@
                   <option v-for="y in olderYears" :key="y" :value="y">{{ y }}</option>
                 </select>
               </div>
+              <div v-if="gameSheet.years.length > 1" class="mt-3">
+                <label class="text-[10px] text-[#555] uppercase tracking-wider block mb-1.5">Show it in <span class="normal-case tracking-normal text-[#444]">(it appears once; the other years show under the title)</span></label>
+                <div class="flex flex-wrap gap-1.5">
+                  <button v-for="y in gameSheet.years" :key="'d' + y" @click="gameSheet.diaryYear = y"
+                    :class="['text-xs px-2.5 py-1.5 rounded-lg border tabular-nums', sheetDiaryYear(gameSheet) === y ? 'bg-[#2a2516] border-[#d8c07a] text-[#d8c07a]' : 'border-[#333] text-[#999] hover:text-white']">{{ y }}</button>
+                </div>
+              </div>
             </div>
 
             <div>
@@ -2046,7 +2053,8 @@ createApp({
 
     const gamesByYear = computed(() => {
       const out = {};
-      for (const g of games.value) for (const y of g.years) (out[y] = out[y] || []).push(g);
+      // Each game appears once: under its pinned year, otherwise the latest year played.
+      for (const g of games.value) if (g.diary_year) (out[g.diary_year] = out[g.diary_year] || []).push(g);
       // Within a year: games not completed (yet) first, then completed ones by date, newest first.
       const key = g => g.finished && g.finished_on ? (g.finished_on + '-00-00').slice(0, 10) : '';
       for (const y in out) out[y].sort((a, b) => {
@@ -2090,6 +2098,7 @@ createApp({
       const [finYear, finMonth, finDay] = (g.finished_on || '').split('-');
       gameSheet.value = { mode: 'edit', id: g.id, title: g.title, cover_url: g.cover_url, igdb_id: g.igdb_id,
                           release_year: g.release_year, years: [...g.years], note: g.note || '',
+                          diaryYear: g.diary_year_pinned ? g.diary_year : null,
                           finished: g.finished, finYear: finYear || '', finMonth: finMonth || '', finDay: finDay || '' };
     }
 
@@ -2132,7 +2141,7 @@ createApp({
         return;
       }
       gameSheet.value = { mode: 'edit', title: r.title, cover_url: r.cover_url || null, igdb_id: r.igdb_id || null,
-                          release_year: r.release_year || null, years: [thisYear], note: '',
+                          release_year: r.release_year || null, years: [thisYear], note: '', diaryYear: null,
                           finished: false, finYear: '', finMonth: '', finDay: '' };
     }
 
@@ -2152,13 +2161,19 @@ createApp({
     function toggleGameYear(y) {
       const ys = gameSheet.value.years;
       gameSheet.value.years = ys.includes(y) ? ys.filter(v => v !== y) : [...ys, y].sort((a, b) => b - a);
+      if (!gameSheet.value.years.includes(gameSheet.value.diaryYear)) gameSheet.value.diaryYear = null;
+    }
+
+    // The one year the game is listed under in the diary (pinned, else the latest played).
+    function sheetDiaryYear(g) {
+      return g.years.includes(g.diaryYear) ? g.diaryYear : (g.years.length ? Math.max(...g.years) : null);
     }
 
     async function saveGame() {
       const g = gameSheet.value;
       gameSaving.value = true;
       try {
-        const body = { title: g.title, years: g.years, note: g.note, igdb_id: g.igdb_id, cover_url: g.cover_url, release_year: g.release_year,
+        const body = { title: g.title, years: g.years, note: g.note, diary_year: g.diaryYear || null, igdb_id: g.igdb_id, cover_url: g.cover_url, release_year: g.release_year,
                        finished: !!g.finished,
                        finished_on: !g.finished || !g.finYear ? null
                          : [g.finYear, g.finMonth, g.finMonth && g.finDay].filter(Boolean).join('-') };
@@ -2492,7 +2507,7 @@ createApp({
       games, gamesLoading, gameStatus, gameSheet, gameQuery, gameResults, gameSearching, gameSearchError, gameSaving, gameImport,
       recentYears, olderYears, gamesByYear, gameYearsDesc, gamesNeedingYear,
       openGameAdd, openGameEdit, changeGameCover, searchGames, pickGame, toggleGameYear, saveGame, deleteGame,
-      openGameImport, copyBackloggdScript, uploadBackloggdFile, yearSpan,
+      openGameImport, copyBackloggdScript, uploadBackloggdFile, yearSpan, sheetDiaryYear,
       MONTHS, finishedLabel, daysIn, toggleGameFinished, quickAddYear, thisYear,
       detail, editing, saving, coverView, form,
       showAdd, addMode, addUpc, addTitle, addYear, addBlurayUrl, addLoading, addError, addPreview, parseBlurayId,

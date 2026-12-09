@@ -1638,6 +1638,7 @@ class GameRequest(BaseModel):
     release_year: Optional[int] = None
     finished: Optional[bool] = None
     finished_on: Optional[str] = None   # "YYYY" or "YYYY-MM"
+    diary_year: Optional[int] = None    # which of the years it's shown under; null = the latest
 
 
 class BackloggdImportRequest(BaseModel):
@@ -1645,9 +1646,19 @@ class BackloggdImportRequest(BaseModel):
 
 
 def _game_dict(g) -> dict:
+    years = sorted({y.year for y in g.years})
+    pinned = g.diary_year if g.diary_year in years else None
     return {"id": g.id, "title": g.title, "release_year": g.release_year, "igdb_id": g.igdb_id,
-            "cover_url": g.cover_url, "note": g.note, "years": sorted({y.year for y in g.years}),
+            "cover_url": g.cover_url, "note": g.note, "years": years,
+            # A game appears once in the diary: under the year you pinned, otherwise its latest year.
+            "diary_year": pinned or (years[-1] if years else None), "diary_year_pinned": pinned is not None,
             "finished": bool(g.finished), "finished_on": g.finished_on}
+
+
+def _clean_diary_year(value, years) -> Optional[int]:
+    """Keep a pinned year only if it's one of the years played and not simply the latest (the default)."""
+    years = sorted(years)
+    return value if value in years and value != years[-1] else None
 
 
 def _clean_finished_on(value) -> Optional[str]:
@@ -1713,7 +1724,9 @@ async def games_add(req: GameRequest):
                     release_year=req.release_year, note=(req.note or "").strip() or None, source="manual",
                     finished=1 if req.finished else 0,
                     finished_on=_clean_finished_on(req.finished_on) if req.finished else None)
-        game.years = [GameYear(year=y) for y in _clean_years(req.years)]
+        years = _clean_years(req.years)
+        game.years = [GameYear(year=y) for y in years]
+        game.diary_year = _clean_diary_year(req.diary_year, years)
         session.add(game)
         await session.commit()
         await session.refresh(game, ["years"])
@@ -1734,6 +1747,8 @@ async def games_edit(game_id: int, req: GameRequest):
         data = req.model_dump(exclude_unset=True)
         if "years" in data:
             game.years = [GameYear(year=y) for y in _clean_years(data.pop("years"))]
+        pin = data.pop("diary_year") if "diary_year" in data else game.diary_year
+        game.diary_year = _clean_diary_year(pin, [y.year for y in game.years])
         if "note" in data:
             game.note = (data.pop("note") or "").strip() or None
         if "finished" in data:
