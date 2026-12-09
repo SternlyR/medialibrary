@@ -17,6 +17,30 @@
     if (!s || !s.includes('igdb.com')) return null;
     return (s.startsWith('//') ? 'https:' + s : s).replace(/\/t_[a-z0-9_]+\//, '/t_cover_big_2x/');
   };
+  const slugOf = el => ((el.getAttribute('href') || '').match(/\/games\/([^/?#]+)/) || [])[1];
+  // The game's card: the largest box around the link that holds no other game.
+  const cardOf = (a, slug) => {
+    let card = a;
+    for (let node = a.parentElement; node && node !== node.ownerDocument.body; node = node.parentElement) {
+      const others = [...node.querySelectorAll('a[href*="/games/"]')].some(x => { const s = slugOf(x); return s && s !== slug && !SKIP.includes(s); });
+      if (others) break;
+      card = node;
+    }
+    return card;
+  };
+  // Your rating as 1-10 (half stars out of 5): from a data-rating attribute or the width of the filled stars.
+  const ratingOf = card => {
+    const tagged = card.matches('[data-rating]') ? card : card.querySelector('[data-rating]');
+    if (tagged) {
+      const v = tagged.getAttribute('data-rating') || '';
+      const n = parseFloat(v);
+      if (n > 0) return Math.round(v.includes('.') ? n * 2 : n);
+    }
+    const filled = card.querySelector('.stars-top, [class*="stars-top"], [class*="star-ratings"] [style*="width"]');
+    const pct = filled && parseFloat(((filled.getAttribute('style') || '').match(/width:\s*([\d.]+)%/) || [])[1]);
+    return pct > 0 ? Math.max(1, Math.min(10, Math.round(pct / 10))) : null;
+  };
+  let sampleCard = '';
   const out = { username: user, exported_at: new Date().toISOString() };
   for (const [name, base] of Object.entries(lists)) {
     const seen = new Set();
@@ -50,7 +74,9 @@
           cover_url: bigCover(img.getAttribute('src') || img.getAttribute('data-src') || ''),
           year,
           date,
+          rating: ratingOf(cardOf(a, slug)),
         });
+        if (!sampleCard) sampleCard = cardOf(a, slug).outerHTML.slice(0, 3000);
       }
       console.log(`${name}, page ${page}: ${added} games`);
       if (!added) break;
@@ -63,5 +89,7 @@
   document.body.appendChild(link);
   link.click();
   link.remove();
-  console.log(`Saved backloggd-export.json: ${out.played.length} played, ${out.playing.length} playing.`);
+  const rated = [...out.played, ...out.playing].filter(g => g.rating).length;
+  console.log(`Saved backloggd-export.json: ${out.played.length} played, ${out.playing.length} playing, ${rated} rated.`);
+  if (!rated) console.log('No ratings were found. If you have rated games, send this card\'s HTML to fix the script:\n\n' + sampleCard);
 })();

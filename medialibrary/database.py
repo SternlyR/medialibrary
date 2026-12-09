@@ -182,6 +182,7 @@ class Game(Base):
     note = Column(Text)
     finished = Column(Integer, default=0)
     finished_on = Column(String(10))     # "YYYY" or "YYYY-MM"; independent of the years played
+    rating = Column(Integer)             # 1-10 (half stars out of 5), like Backloggd
     diary_year = Column(Integer)         # the one year it's shown under; NULL = its latest year played
     source = Column(String(50))          # "manual", "backloggd"
     source_id = Column(String(300), index=True)   # e.g. the Backloggd slug, to tell same-titled games apart
@@ -256,6 +257,7 @@ async def init_db():
             "ALTER TABLE games ADD COLUMN finished_on TEXT",
             "ALTER TABLE games ADD COLUMN source_id TEXT",
             "ALTER TABLE games ADD COLUMN diary_year INTEGER",
+            "ALTER TABLE games ADD COLUMN rating INTEGER",
         ]:
             try:
                 await conn.execute(text(col_sql))

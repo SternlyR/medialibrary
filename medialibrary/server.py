@@ -1639,6 +1639,7 @@ class GameRequest(BaseModel):
     finished: Optional[bool] = None
     finished_on: Optional[str] = None   # "YYYY" or "YYYY-MM"
     diary_year: Optional[int] = None    # which of the years it's shown under; null = the latest
+    rating: Optional[int] = None        # 1-10 (half stars out of 5); null clears it
 
 
 class BackloggdImportRequest(BaseModel):
@@ -1652,7 +1653,15 @@ def _game_dict(g) -> dict:
             "cover_url": g.cover_url, "note": g.note, "years": years,
             # A game appears once in the diary: under the year you pinned, otherwise its latest year.
             "diary_year": pinned or (years[-1] if years else None), "diary_year_pinned": pinned is not None,
-            "finished": bool(g.finished), "finished_on": g.finished_on}
+            "finished": bool(g.finished), "finished_on": g.finished_on, "rating": g.rating}
+
+
+def _clean_rating(value) -> Optional[int]:
+    try:
+        r = int(value)
+    except (TypeError, ValueError):
+        return None
+    return r if 1 <= r <= 10 else None
 
 
 def _clean_diary_year(value, years) -> Optional[int]:
@@ -1723,7 +1732,8 @@ async def games_add(req: GameRequest):
         game = Game(title=req.title.strip(), igdb_id=req.igdb_id, cover_url=req.cover_url,
                     release_year=req.release_year, note=(req.note or "").strip() or None, source="manual",
                     finished=1 if req.finished else 0,
-                    finished_on=_clean_finished_on(req.finished_on) if req.finished else None)
+                    finished_on=_clean_finished_on(req.finished_on) if req.finished else None,
+                    rating=_clean_rating(req.rating))
         years = _clean_years(req.years)
         game.years = [GameYear(year=y) for y in years]
         game.diary_year = _clean_diary_year(req.diary_year, years)
@@ -1749,6 +1759,8 @@ async def games_edit(game_id: int, req: GameRequest):
             game.years = [GameYear(year=y) for y in _clean_years(data.pop("years"))]
         pin = data.pop("diary_year") if "diary_year" in data else game.diary_year
         game.diary_year = _clean_diary_year(pin, [y.year for y in game.years])
+        if "rating" in data:
+            game.rating = _clean_rating(data.pop("rating"))
         if "note" in data:
             game.note = (data.pop("note") or "").strip() or None
         if "finished" in data:
@@ -1783,7 +1795,7 @@ async def _merge_backloggd(lists: dict) -> dict:
     from medialibrary.reference import norm_title
     this_year = datetime.utcnow().year
     engine = await get_engine()
-    added = updated = dated = 0
+    added = updated = dated = rated = 0
     async with await get_session(engine) as session:
         all_games = await _load_games(session)
         by_slug = {g.source_id: g for g in all_games if g.source_id}
@@ -1830,6 +1842,11 @@ async def _merge_backloggd(lists: dict) -> dict:
                 if name == "played" and when and not game.finished_on:
                     game.finished, game.finished_on = 1, when
                     dated += 1
+                # Backloggd rating (1-10 half stars), unless you've rated it here already.
+                stars = _clean_rating(item.get("rating"))
+                if stars and not game.rating:
+                    game.rating = stars
+                    rated += 1
         # Split an old merged entry: years now owned by the newly separated
         # same-titled game come off the older entry (if it keeps at least one).
         for key, old in relinked.items():
@@ -1842,6 +1859,7 @@ async def _merge_backloggd(lists: dict) -> dict:
         games = await _load_games(session)
     return {"played_found": len(lists.get("played") or []), "playing_found": len(lists.get("playing") or []),
             "added": added, "already_had": updated, "completed_dates_added": dated,
+            "ratings_added": rated,
             "needs_a_year": sum(1 for g in games if not g.years)}
 
 

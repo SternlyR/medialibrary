@@ -614,6 +614,7 @@
             <div v-else class="w-full h-full flex items-center justify-center p-2 text-center text-xs text-[#888]">{{ g.title }}</div>
           </div>
           <p class="mt-1 text-[11px] text-[#aaa] leading-snug line-clamp-2">{{ g.title }}</p>
+          <p v-if="g.rating" class="text-[11px] leading-tight text-[#e9b949] tracking-tight">{{ stars(g.rating / 2) }}</p>
           <p v-if="g.years.length > 1" class="text-[10px] text-[#555]">{{ yearSpan(g.years) }}</p>
           <p v-if="g.finished" class="text-[10px] text-lb">Completed{{ g.finished_on ? ' ' + finishedLabel(g.finished_on) : '' }}</p>
         </button>
@@ -684,6 +685,23 @@
                   <button v-for="y in gameSheet.years" :key="'d' + y" @click="gameSheet.diaryYear = y"
                     :class="['text-xs px-2.5 py-1.5 rounded-lg border tabular-nums', sheetDiaryYear(gameSheet) === y ? 'bg-[#2a2516] border-[#d8c07a] text-[#d8c07a]' : 'border-[#333] text-[#999] hover:text-white']">{{ y }}</button>
                 </div>
+              </div>
+            </div>
+
+            <div>
+              <label class="text-[10px] text-[#555] uppercase tracking-wider block mb-1.5">Your rating <span class="normal-case tracking-normal text-[#444]">(tap a star’s left half for ½; tap again to clear)</span></label>
+              <div class="flex items-center gap-3">
+                <div class="flex" @mouseleave="gameSheet.hoverRating = 0">
+                  <span v-for="i in 5" :key="'st' + i" class="relative w-9 h-9 text-[30px] leading-9 text-center select-none">
+                    <span class="text-[#333]">★</span>
+                    <span class="absolute inset-0 overflow-hidden text-[#e9b949]" :style="{ width: starFill(i) + '%' }"><span class="block w-9">★</span></span>
+                    <button type="button" class="absolute inset-y-0 left-0 w-1/2" :aria-label="(i - 0.5) + ' stars'"
+                      @mouseenter="gameSheet.hoverRating = i * 2 - 1" @click="setGameRating(i * 2 - 1)"></button>
+                    <button type="button" class="absolute inset-y-0 right-0 w-1/2" :aria-label="i + ' stars'"
+                      @mouseenter="gameSheet.hoverRating = i * 2" @click="setGameRating(i * 2)"></button>
+                  </span>
+                </div>
+                <span class="text-xs text-[#666] tabular-nums">{{ gameSheet.rating ? (gameSheet.rating / 2) + ' / 5' : 'Not rated' }}</span>
               </div>
             </div>
 
@@ -2098,7 +2116,7 @@ createApp({
       const [finYear, finMonth, finDay] = (g.finished_on || '').split('-');
       gameSheet.value = { mode: 'edit', id: g.id, title: g.title, cover_url: g.cover_url, igdb_id: g.igdb_id,
                           release_year: g.release_year, years: [...g.years], note: g.note || '',
-                          diaryYear: g.diary_year_pinned ? g.diary_year : null,
+                          diaryYear: g.diary_year_pinned ? g.diary_year : null, rating: g.rating || null, hoverRating: 0,
                           finished: g.finished, finYear: finYear || '', finMonth: finMonth || '', finDay: finDay || '' };
     }
 
@@ -2141,7 +2159,7 @@ createApp({
         return;
       }
       gameSheet.value = { mode: 'edit', title: r.title, cover_url: r.cover_url || null, igdb_id: r.igdb_id || null,
-                          release_year: r.release_year || null, years: [thisYear], note: '', diaryYear: null,
+                          release_year: r.release_year || null, years: [thisYear], note: '', diaryYear: null, rating: null, hoverRating: 0,
                           finished: false, finYear: '', finMonth: '', finDay: '' };
     }
 
@@ -2164,6 +2182,16 @@ createApp({
       if (!gameSheet.value.years.includes(gameSheet.value.diaryYear)) gameSheet.value.diaryYear = null;
     }
 
+    // Ratings are 1-10 (half stars out of 5). Tapping the current value clears it.
+    function setGameRating(r) {
+      gameSheet.value.rating = gameSheet.value.rating === r ? null : r;
+      gameSheet.value.hoverRating = 0;
+    }
+    function starFill(i) {
+      const r = gameSheet.value.hoverRating || gameSheet.value.rating || 0;
+      return r >= i * 2 ? 100 : r === i * 2 - 1 ? 50 : 0;
+    }
+
     // The one year the game is listed under in the diary (pinned, else the latest played).
     function sheetDiaryYear(g) {
       return g.years.includes(g.diaryYear) ? g.diaryYear : (g.years.length ? Math.max(...g.years) : null);
@@ -2173,7 +2201,7 @@ createApp({
       const g = gameSheet.value;
       gameSaving.value = true;
       try {
-        const body = { title: g.title, years: g.years, note: g.note, diary_year: g.diaryYear || null, igdb_id: g.igdb_id, cover_url: g.cover_url, release_year: g.release_year,
+        const body = { title: g.title, years: g.years, note: g.note, diary_year: g.diaryYear || null, rating: g.rating || null, igdb_id: g.igdb_id, cover_url: g.cover_url, release_year: g.release_year,
                        finished: !!g.finished,
                        finished_on: !g.finished || !g.finYear ? null
                          : [g.finYear, g.finMonth, g.finMonth && g.finDay].filter(Boolean).join('-') };
@@ -2229,6 +2257,7 @@ createApp({
         imp.result = `Added ${data.added} games (${data.played_found} played, ${data.playing_found} playing).` +
                      (data.already_had ? ` ${data.already_had} were already here.` : '') +
                      (data.completed_dates_added ? ` Added ${data.completed_dates_added} completed dates.` : '') +
+                     (data.ratings_added ? ` Added ${data.ratings_added} ratings.` : '') +
                      (data.needs_a_year ? ` ${data.needs_a_year} need a year.` : '');
         await fetchGames();
       } catch (e) {
@@ -2507,7 +2536,7 @@ createApp({
       games, gamesLoading, gameStatus, gameSheet, gameQuery, gameResults, gameSearching, gameSearchError, gameSaving, gameImport,
       recentYears, olderYears, gamesByYear, gameYearsDesc, gamesNeedingYear,
       openGameAdd, openGameEdit, changeGameCover, searchGames, pickGame, toggleGameYear, saveGame, deleteGame,
-      openGameImport, copyBackloggdScript, uploadBackloggdFile, yearSpan, sheetDiaryYear,
+      openGameImport, copyBackloggdScript, uploadBackloggdFile, yearSpan, sheetDiaryYear, setGameRating, starFill,
       MONTHS, finishedLabel, daysIn, toggleGameFinished, quickAddYear, thisYear,
       detail, editing, saving, coverView, form,
       showAdd, addMode, addUpc, addTitle, addYear, addBlurayUrl, addLoading, addError, addPreview, parseBlurayId,
