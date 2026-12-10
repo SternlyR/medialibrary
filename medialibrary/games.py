@@ -164,3 +164,52 @@ def fetch_backloggd(username: str, max_pages: int = 30) -> dict:
             time.sleep(0.5)
         out[name] = games
     return out
+
+
+# ── Steam (optional): the games you own but haven't played ─────────────────────
+
+STEAM_API = "https://api.steampowered.com"
+_steam_id: dict = {"value": None}
+
+
+def steam_configured() -> bool:
+    return bool(settings.steam_api_key and settings.steam_id)
+
+
+def steam_cover(appid: int) -> str:
+    """Steam's portrait library art (the 'box' look); some older games lack it."""
+    return f"https://cdn.cloudflare.steamstatic.com/steam/apps/{appid}/library_600x900.jpg"
+
+
+async def _resolve_steam_id(client: httpx.AsyncClient) -> str:
+    raw = settings.steam_id.strip().rstrip("/")
+    raw = re.sub(r"^https?://steamcommunity\.com/(id|profiles)/", "", raw)
+    if re.fullmatch(r"\d{17}", raw):
+        return raw
+    if _steam_id["value"]:
+        return _steam_id["value"]
+    r = await client.get(f"{STEAM_API}/ISteamUser/ResolveVanityURL/v1/",
+                         params={"key": settings.steam_api_key, "vanityurl": raw})
+    r.raise_for_status()
+    data = r.json().get("response", {})
+    if data.get("success") != 1:
+        raise RuntimeError(f"Steam doesn't know a profile called “{raw}”. Use your SteamID64 or custom URL name.")
+    _steam_id["value"] = data["steamid"]
+    return data["steamid"]
+
+
+async def steam_owned_games() -> list[dict]:
+    """Every game on the Steam account with its playtime in minutes."""
+    async with httpx.AsyncClient(timeout=20) as client:
+        steamid = await _resolve_steam_id(client)
+        r = await client.get(f"{STEAM_API}/IPlayerService/GetOwnedGames/v1/",
+                             params={"key": settings.steam_api_key, "steamid": steamid,
+                                     "include_appinfo": 1, "include_played_free_games": 0, "format": "json"})
+        r.raise_for_status()
+        games = r.json().get("response", {}).get("games")
+    if games is None:
+        raise RuntimeError("Steam returned no games. Set your profile's Game details to Public "
+                           "(Steam → Profile → Edit Profile → Privacy Settings).")
+    return [{"appid": g["appid"], "title": g.get("name") or f"App {g['appid']}",
+             "minutes": int(g.get("playtime_forever") or 0), "cover_url": steam_cover(g["appid"])}
+            for g in games]

@@ -36,6 +36,10 @@ class Settings(BaseSettings):
     twitch_client_id: str = ""
     twitch_client_secret: str = ""
     backloggd_username: str = ""
+    # Steam (optional): a Web API key from steamcommunity.com/dev/apikey and your
+    # SteamID64 or custom profile name; lists the Steam games you haven't played yet.
+    steam_api_key: str = ""
+    steam_id: str = ""
 
     # Anthropic API key for the "Ask" chat (console.anthropic.com -> API Keys)
     anthropic_api_key: str = ""

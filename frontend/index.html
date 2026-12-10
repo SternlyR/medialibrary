@@ -558,7 +558,7 @@
       <div>
         <h2 class="text-base font-semibold text-white">Games</h2>
         <p class="text-xs text-[#666] mt-0.5">
-          <template v-if="games.length">{{ games.length }} game{{ games.length !== 1 ? 's' : '' }}<span v-if="gameYearsDesc.length"> · {{ gameYearsDesc[gameYearsDesc.length - 1] }}–{{ gameYearsDesc[0] }}</span></template>
+          <template v-if="games.length">{{ diaryGames.length }} game{{ diaryGames.length !== 1 ? 's' : '' }} played<span v-if="gameYearsDesc.length"> · {{ gameYearsDesc[gameYearsDesc.length - 1] }}–{{ gameYearsDesc[0] }}</span></template>
           <template v-else>A diary of the games you’ve played, by year.</template>
         </p>
       </div>
@@ -580,6 +580,29 @@
       <p class="text-xs text-[#666] mt-1">Start by bringing over your Backloggd history, or add a game.</p>
       <button @click="openGameImport" class="mt-4 bg-accent hover:bg-[#0090c8] text-white px-4 py-2 rounded-lg text-sm font-medium">Import from Backloggd</button>
     </div>
+
+    <section v-if="games.length" class="mb-7">
+      <div class="px-1 py-1.5 mb-2 flex items-center gap-2 border-b border-[#1e1e1e]">
+        <h3 class="text-lg font-semibold text-white">Up Next</h3>
+        <span class="text-xs text-[#666]">{{ upNext.length || '' }}<span v-if="upNext.length > 1" class="hidden sm:inline"> · drag to reorder</span></span>
+        <div class="ml-auto flex gap-2">
+          <button v-if="gameStatus && gameStatus.steam" @click="openSteamPicker" class="px-2.5 py-1 text-xs rounded-lg border border-[#2a2a2a] text-[#888] hover:text-white">From Steam</button>
+          <button @click="openGameAdd(true)" class="px-2.5 py-1 text-xs rounded-lg border border-[#2a2a2a] text-[#ccc] hover:text-white">+ Add</button>
+        </div>
+      </div>
+      <p v-if="!upNext.length" class="text-xs text-[#555] px-1 py-3">Games you want to play next. Add the ones worth playing, then tap one and choose “Started playing” to move it into this year.</p>
+      <div ref="upNextEl" class="grid grid-cols-3 sm:grid-cols-5 lg:grid-cols-7 gap-3">
+        <button v-for="(g, i) in upNext" :key="'u' + g.id" @click="openGameEdit(g)" class="text-left group flex flex-col justify-start self-start">
+          <div class="relative aspect-[3/4] rounded-lg overflow-hidden bg-[#1c1c1c] shadow-lg ring-1 ring-transparent group-hover:ring-accent">
+            <span class="absolute top-1.5 left-1.5 min-w-5 h-5 px-1 rounded-full bg-black/80 text-white text-[11px] font-semibold flex items-center justify-center tabular-nums">{{ i + 1 }}</span>
+            <img v-if="g.cover_url" :src="g.cover_url" :alt="g.title" loading="lazy" draggable="false" class="w-full h-full object-cover" @error="steamCoverFallback($event, g)">
+            <div v-else class="w-full h-full flex items-center justify-center p-2 text-center text-xs text-[#888]">{{ g.title }}</div>
+          </div>
+          <p class="mt-1 text-[11px] text-[#aaa] leading-snug line-clamp-2">{{ g.title }}</p>
+          <p v-if="g.platform || g.years.length" class="text-[10px] text-[#555] truncate">{{ [g.platform, g.years.length ? 'played ' + yearSpan(g.years) : ''].filter(Boolean).join(' · ') }}</p>
+        </button>
+      </div>
+    </section>
 
     <section v-if="gamesNeedingYear.length" class="mb-7">
       <div class="flex items-baseline gap-2 px-1 mb-2">
@@ -626,7 +649,7 @@
       <div v-if="gameSheet" class="fixed inset-0 z-50 flex items-end sm:items-center sm:justify-center sm:p-4 bg-black/75" @click.self="gameSheet = null">
         <div class="bg-[#191919] rounded-t-2xl sm:rounded-2xl w-full sm:max-w-lg max-h-[92vh] overflow-y-auto border border-[#2a2a2a] shadow-2xl">
           <div class="flex items-center justify-between px-5 py-3.5 border-b border-[#222]">
-            <h2 class="font-semibold text-white text-base">{{ gameSheet.mode === 'search' ? 'Add a game' : (gameSheet.id ? 'Edit game' : 'Add a game') }}</h2>
+            <h2 class="font-semibold text-white text-base">{{ gameSheet.id ? 'Edit game' : (gameSheet.queue ? 'Add to Up Next' : 'Add a game') }}</h2>
             <button @click="gameSheet = null" class="text-[#555] hover:text-white w-10 h-10 flex items-center justify-center rounded-lg hover:bg-[#252525] text-lg">✕</button>
           </div>
 
@@ -666,8 +689,27 @@
               </div>
             </div>
 
+            <div class="rounded-xl border border-[#262626] bg-[#151515] p-3 space-y-2.5">
+              <div class="flex flex-wrap items-center gap-2">
+                <template v-if="gameSheet.upNext">
+                  <span class="text-xs text-white font-medium mr-auto">In Up Next</span>
+                  <button @click="startPlaying" class="text-xs px-3 py-1.5 rounded-lg bg-accent text-white font-medium">Started playing</button>
+                  <button @click="removeFromUpNext" class="text-xs px-2.5 py-1.5 rounded-lg border border-[#333] text-[#999] hover:text-white">Remove</button>
+                </template>
+                <template v-else>
+                  <span class="text-xs text-[#777] mr-auto">Not in Up Next</span>
+                  <button @click="gameSheet.upNext = true" class="text-xs px-3 py-1.5 rounded-lg border border-[#333] text-[#ccc] hover:text-white">+ Up Next</button>
+                </template>
+              </div>
+              <div class="flex items-center gap-2">
+                <label class="text-[10px] text-[#555] uppercase tracking-wider shrink-0">Platform</label>
+                <input v-model="gameSheet.platform" list="game-platforms" placeholder="PS5, Wii, Steam…" class="flex-1 min-w-0 px-2.5 py-1.5 text-base sm:text-xs rounded-lg">
+                <datalist id="game-platforms"><option v-for="p in gamePlatforms" :key="p" :value="p"></option></datalist>
+              </div>
+            </div>
+
             <div>
-              <label class="text-[10px] text-[#555] uppercase tracking-wider block mb-1.5">Years you played it</label>
+              <label class="text-[10px] text-[#555] uppercase tracking-wider block mb-1.5">{{ gameSheet.upNext && !gameSheet.years.length ? 'Years you played it (none yet)' : 'Years you played it' }}</label>
               <div class="flex flex-wrap gap-1.5">
                 <button v-for="y in recentYears" :key="y" @click="toggleGameYear(y)"
                   :class="['text-xs px-2.5 py-1.5 rounded-lg border tabular-nums', gameSheet.years.includes(y) ? 'bg-accent border-accent text-white' : 'border-[#333] text-[#999] hover:text-white']">{{ y }}</button>
@@ -688,7 +730,7 @@
               </div>
             </div>
 
-            <div>
+            <div v-if="gameSheet.years.length || !gameSheet.upNext">
               <label class="text-[10px] text-[#555] uppercase tracking-wider block mb-1.5">Your rating <span class="normal-case tracking-normal text-[#444]">(tap a star’s left half for ½; tap again to clear)</span></label>
               <div class="flex items-center gap-3">
                 <div class="flex" @mouseleave="gameSheet.hoverRating = 0">
@@ -705,7 +747,7 @@
               </div>
             </div>
 
-            <div>
+            <div v-if="gameSheet.years.length || !gameSheet.upNext">
               <label class="text-[10px] text-[#555] uppercase tracking-wider block mb-1.5">Completed <span class="normal-case tracking-normal text-[#444]">(orders it within the year; doesn’t move it)</span></label>
               <div class="flex flex-wrap items-center gap-2">
                 <button @click="toggleGameFinished"
@@ -767,7 +809,42 @@
           <p v-if="gameImport.busy" class="text-xs text-[#888]">Importing…</p>
           <p v-if="gameImport.result" class="text-xs text-lb">{{ gameImport.result }}</p>
           <p v-if="gameImport.error" class="text-xs text-red-300">{{ gameImport.error }}</p>
-          <p class="text-[11px] text-[#555]">Played games land in the year you last played them; undated ones go to “When did you play these?”. Importing again later just adds what’s new.</p>
+          <p class="text-[11px] text-[#555]">Played games land in the year you last played them; undated ones go to “When did you play these?”. Your Backloggd backlog goes to Up Next. Importing again later just adds what’s new.</p>
+        </div>
+      </div>
+    </transition>
+
+    <!-- Steam picker: owned games you haven't launched, tap to queue in Up Next -->
+    <transition name="modal">
+      <div v-if="steamPicker" class="fixed inset-0 z-50 flex items-end sm:items-center sm:justify-center sm:p-4 bg-black/75" @click.self="steamPicker = null">
+        <div class="bg-[#191919] rounded-t-2xl sm:rounded-2xl w-full sm:max-w-2xl max-h-[92vh] flex flex-col border border-[#2a2a2a] shadow-2xl">
+          <div class="flex items-center justify-between px-5 py-3.5 border-b border-[#222]">
+            <div>
+              <h2 class="font-semibold text-white text-base">Unplayed on Steam</h2>
+              <p v-if="steamPicker.owned" class="text-[11px] text-[#666]">{{ steamPicker.unplayed }} of the {{ steamPicker.owned }} games you own have never been launched · tap to add to Up Next</p>
+            </div>
+            <button @click="steamPicker = null" class="text-[#555] hover:text-white w-10 h-10 flex items-center justify-center rounded-lg hover:bg-[#252525] text-lg">✕</button>
+          </div>
+          <div class="px-5 pt-3 flex items-center gap-3">
+            <input v-model="steamPicker.filter" type="text" placeholder="Filter…" class="flex-1 min-w-0 px-3 py-2 text-base sm:text-sm rounded-lg">
+            <label class="text-xs text-[#888] flex items-center gap-1.5 shrink-0"><input type="checkbox" v-model="steamPicker.all" @change="loadSteamGames"> Include played</label>
+          </div>
+          <div class="p-5 overflow-y-auto">
+            <p v-if="steamPicker.loading" class="text-sm text-[#666] text-center py-8">Loading your Steam library…</p>
+            <p v-else-if="steamPicker.error" class="text-sm text-red-300">{{ steamPicker.error }}</p>
+            <div v-else class="grid grid-cols-3 sm:grid-cols-5 gap-3">
+              <button v-for="g in steamPickerGames" :key="g.appid" @click="queueSteamGame(g)" :disabled="g.in_diary || g.busy"
+                class="text-left group flex flex-col justify-start self-start disabled:cursor-default">
+                <div :class="['relative aspect-[2/3] rounded-lg overflow-hidden bg-[#1c1c1c] ring-1', g.in_diary ? 'ring-transparent opacity-40' : 'ring-transparent group-hover:ring-accent']">
+                  <img :src="g.cover_url" :alt="g.title" loading="lazy" class="w-full h-full object-cover" @error="steamCoverFallback($event, g)">
+                  <span v-if="g.in_diary" class="absolute inset-x-0 bottom-0 bg-black/80 text-[10px] text-white text-center py-1">{{ g.queued ? 'In Up Next ✓' : 'Already here' }}</span>
+                </div>
+                <p class="mt-1 text-[11px] text-[#aaa] leading-snug line-clamp-2">{{ g.title }}</p>
+                <p v-if="g.minutes" class="text-[10px] text-[#555]">{{ g.minutes >= 60 ? Math.round(g.minutes / 60) + ' hr' : g.minutes + ' min' }} played</p>
+              </button>
+            </div>
+            <p v-if="!steamPicker.loading && !steamPicker.error && !steamPickerGames.length" class="text-sm text-[#666] text-center py-8">Nothing here.</p>
+          </div>
         </div>
       </div>
     </transition>
@@ -2083,7 +2160,18 @@ createApp({
       return out;
     });
     const gameYearsDesc = computed(() => Object.keys(gamesByYear.value).map(Number).sort((a, b) => b - a));
-    const gamesNeedingYear = computed(() => games.value.filter(g => !g.years.length).sort((a, b) => a.title.localeCompare(b.title)));
+    const gamesNeedingYear = computed(() => games.value.filter(g => !g.years.length && g.up_next == null).sort((a, b) => a.title.localeCompare(b.title)));
+    // Up Next: the queue of games to play, in your order. Never-played queued games aren't in the diary yet.
+    const upNext      = computed(() => games.value.filter(g => g.up_next != null).sort((a, b) => a.up_next - b.up_next));
+    const diaryGames  = computed(() => games.value.filter(g => g.years.length || g.up_next == null));
+    const gamePlatforms = ['Switch', 'Switch 2', 'PS5', 'PS4', 'Steam', 'PC', 'Wii', 'Wii U', 'Xbox', 'Steam Deck'];
+    const upNextEl    = ref(null);
+    let upNextSortable = null;
+    const steamPicker = ref(null);
+    const steamPickerGames = computed(() => {
+      const f = (steamPicker.value?.filter || '').trim().toLowerCase();
+      return (steamPicker.value?.games || []).filter(g => !f || g.title.toLowerCase().includes(f));
+    });
 
     async function fetchGames() {
       gamesLoading.value = true;
@@ -2096,11 +2184,78 @@ createApp({
       }
     }
 
-    function openGameAdd() {
+    function openGameAdd(queue = false) {
       gameQuery.value = '';
       gameResults.value = [];
       gameSearchError.value = '';
-      gameSheet.value = { mode: 'search' };
+      gameSheet.value = { mode: 'search', queue: queue === true };
+    }
+
+    async function saveUpNextOrder(list) {
+      list.forEach((g, i) => { g.up_next = i + 1; });
+      await fetch('/games/up-next/order', { method: 'PUT', headers: { 'Content-Type': 'application/json' },
+                                            body: JSON.stringify({ ids: list.map(g => g.id) }) });
+    }
+
+    function bindUpNextSortable() {
+      const el = upNextEl.value;
+      if (!el || !window.Sortable || upNextSortable?.el === el) return;
+      upNextSortable?.destroy();
+      upNextSortable = Sortable.create(el, {
+        animation: 150, ghostClass: 'wl-ghost', chosenClass: 'wl-chosen',
+        delay: 250, delayOnTouchOnly: true,   // on a phone: press and hold to drag, so taps and scrolling still work
+        onEnd({ oldIndex, newIndex, item, from }) {
+          if (oldIndex === newIndex) return;
+          item.remove();
+          from.insertBefore(item, from.children[oldIndex] ?? null);
+          const list = [...upNext.value];
+          const [g] = list.splice(oldIndex, 1);
+          list.splice(newIndex, 0, g);
+          saveUpNextOrder(list);
+        },
+      });
+    }
+
+    // Steam's portrait art is missing for some older games; fall back to the wide header image.
+    function steamCoverFallback(e, g) {
+      const m = (e.target.src || '').match(/steam\/apps\/(\d+)\/library_600x900/);
+      if (m) e.target.src = `https://cdn.cloudflare.steamstatic.com/steam/apps/${m[1]}/header.jpg`;
+    }
+
+    async function loadSteamGames() {
+      const p = steamPicker.value;
+      p.loading = true; p.error = '';
+      try {
+        const res = await fetch('/games/steam' + (p.all ? '?all=true' : ''));
+        const data = await res.json().catch(() => ({}));
+        if (!res.ok) throw new Error(data.detail || res.statusText);
+        Object.assign(p, { games: data.games, owned: data.owned, unplayed: data.unplayed });
+      } catch (e) {
+        p.error = e.message;
+      } finally {
+        p.loading = false;
+      }
+    }
+
+    function openSteamPicker() {
+      steamPicker.value = { loading: true, error: '', games: [], owned: 0, unplayed: 0, filter: '', all: false };
+      loadSteamGames();
+    }
+
+    async function queueSteamGame(g) {
+      g.busy = true;
+      try {
+        const res = await fetch('/games', { method: 'POST', headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ title: g.title, cover_url: g.cover_url, steam_appid: g.appid, platform: 'Steam', up_next: true, years: [] }) });
+        if (!res.ok) throw new Error((await res.json().catch(() => ({}))).detail || res.statusText);
+        const saved = await res.json();
+        games.value = [...games.value.filter(x => x.id !== saved.id), saved];
+        g.in_diary = true; g.queued = true;
+      } catch (e) {
+        alert('Could not add: ' + e.message);
+      } finally {
+        g.busy = false;
+      }
     }
 
     const MONTHS = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
@@ -2117,6 +2272,7 @@ createApp({
       gameSheet.value = { mode: 'edit', id: g.id, title: g.title, cover_url: g.cover_url, igdb_id: g.igdb_id,
                           release_year: g.release_year, years: [...g.years], note: g.note || '',
                           diaryYear: g.diary_year_pinned ? g.diary_year : null, rating: g.rating || null, hoverRating: 0,
+                          upNext: g.up_next != null, platform: g.platform || '',
                           finished: g.finished, finYear: finYear || '', finMonth: finMonth || '', finDay: finDay || '' };
     }
 
@@ -2158,8 +2314,10 @@ createApp({
                             igdb_id: r.igdb_id ?? prev.igdb_id, release_year: r.release_year ?? prev.release_year };
         return;
       }
+      const queue = !!gameSheet.value.queue;
       gameSheet.value = { mode: 'edit', title: r.title, cover_url: r.cover_url || null, igdb_id: r.igdb_id || null,
-                          release_year: r.release_year || null, years: [thisYear], note: '', diaryYear: null, rating: null, hoverRating: 0,
+                          release_year: r.release_year || null, years: queue ? [] : [thisYear], note: '', diaryYear: null, rating: null, hoverRating: 0,
+                          upNext: queue, platform: '', queue,
                           finished: false, finYear: '', finMonth: '', finDay: '' };
     }
 
@@ -2182,6 +2340,25 @@ createApp({
       if (!gameSheet.value.years.includes(gameSheet.value.diaryYear)) gameSheet.value.diaryYear = null;
     }
 
+    // Taking a never-played game off Up Next deletes it (it was never in the diary); otherwise just unqueue.
+    async function removeFromUpNext() {
+      const g = gameSheet.value;
+      if (g.years.length) { g.upNext = false; return; }
+      if (!g.id) { gameSheet.value = null; return; }
+      if (!confirm(`Take “${g.title}” off Up Next?`)) return;
+      await fetch(`/games/${g.id}`, { method: 'DELETE' });
+      games.value = games.value.filter(x => x.id !== g.id);
+      gameSheet.value = null;
+    }
+
+    // From Up Next into the diary: add this year, take it off the queue, save.
+    function startPlaying() {
+      const g = gameSheet.value;
+      if (!g.years.includes(thisYear)) g.years = [...g.years, thisYear].sort((a, b) => b - a);
+      g.upNext = false;
+      saveGame();
+    }
+
     // Ratings are 1-10 (half stars out of 5). Tapping the current value clears it.
     function setGameRating(r) {
       gameSheet.value.rating = gameSheet.value.rating === r ? null : r;
@@ -2201,7 +2378,8 @@ createApp({
       const g = gameSheet.value;
       gameSaving.value = true;
       try {
-        const body = { title: g.title, years: g.years, note: g.note, diary_year: g.diaryYear || null, rating: g.rating || null, igdb_id: g.igdb_id, cover_url: g.cover_url, release_year: g.release_year,
+        const body = { title: g.title, years: g.years, note: g.note, diary_year: g.diaryYear || null, rating: g.rating || null,
+                       up_next: !!g.upNext, platform: g.platform || null, igdb_id: g.igdb_id, cover_url: g.cover_url, release_year: g.release_year,
                        finished: !!g.finished,
                        finished_on: !g.finished || !g.finYear ? null
                          : [g.finYear, g.finMonth, g.finMonth && g.finDay].filter(Boolean).join('-') };
@@ -2258,6 +2436,7 @@ createApp({
                      (data.already_had ? ` ${data.already_had} were already here.` : '') +
                      (data.completed_dates_added ? ` Added ${data.completed_dates_added} completed dates.` : '') +
                      (data.ratings_added ? ` Added ${data.ratings_added} ratings.` : '') +
+                     (data.queued_up_next ? ` Put ${data.queued_up_next} from your backlog in Up Next.` : '') +
                      (data.needs_a_year ? ` ${data.needs_a_year} need a year.` : '');
         await fetchGames();
       } catch (e) {
@@ -2268,7 +2447,13 @@ createApp({
       }
     }
 
-    watch(appView, v => { if (v === 'games') fetchGames(); });
+    watch(appView, async v => {
+      if (v !== 'games') return;
+      await fetchGames();
+      await nextTick();
+      bindUpNextSortable();
+    });
+    watch(() => upNext.value.length, async () => { await nextTick(); bindUpNextSortable(); });
 
     // ── Ask the Library ────────────────────────────────────────
     const askStatus      = ref(null);
@@ -2537,6 +2722,8 @@ createApp({
       recentYears, olderYears, gamesByYear, gameYearsDesc, gamesNeedingYear,
       openGameAdd, openGameEdit, changeGameCover, searchGames, pickGame, toggleGameYear, saveGame, deleteGame,
       openGameImport, copyBackloggdScript, uploadBackloggdFile, yearSpan, sheetDiaryYear, setGameRating, starFill,
+      upNext, upNextEl, diaryGames, gamePlatforms, steamPicker, steamPickerGames, openSteamPicker, loadSteamGames,
+      queueSteamGame, steamCoverFallback, startPlaying, removeFromUpNext,
       MONTHS, finishedLabel, daysIn, toggleGameFinished, quickAddYear, thisYear,
       detail, editing, saving, coverView, form,
       showAdd, addMode, addUpc, addTitle, addYear, addBlurayUrl, addLoading, addError, addPreview, parseBlurayId,

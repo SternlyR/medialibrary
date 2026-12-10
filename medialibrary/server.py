@@ -1640,6 +1640,13 @@ class GameRequest(BaseModel):
     finished_on: Optional[str] = None   # "YYYY" or "YYYY-MM"
     diary_year: Optional[int] = None    # which of the years it's shown under; null = the latest
     rating: Optional[int] = None        # 1-10 (half stars out of 5); null clears it
+    up_next: Optional[bool] = None      # true queues it (at the end), false takes it off Up Next
+    platform: Optional[str] = None
+    steam_appid: Optional[int] = None   # when added from the Steam picker
+
+
+class UpNextOrderRequest(BaseModel):
+    ids: list[int]
 
 
 class BackloggdImportRequest(BaseModel):
@@ -1653,7 +1660,19 @@ def _game_dict(g) -> dict:
             "cover_url": g.cover_url, "note": g.note, "years": years,
             # A game appears once in the diary: under the year you pinned, otherwise its latest year.
             "diary_year": pinned or (years[-1] if years else None), "diary_year_pinned": pinned is not None,
-            "finished": bool(g.finished), "finished_on": g.finished_on, "rating": g.rating}
+            "finished": bool(g.finished), "finished_on": g.finished_on, "rating": g.rating,
+            "up_next": g.up_next, "platform": g.platform,
+            "steam_appid": int(g.source_id[6:]) if (g.source_id or "").startswith("steam:") else None}
+
+
+async def _next_up_next(session) -> int:
+    from sqlalchemy import func
+    from medialibrary.database import Game
+    return ((await session.execute(select(func.max(Game.up_next)))).scalar() or 0) + 1
+
+
+def _clean_platform(value) -> Optional[str]:
+    return (str(value or "").strip()[:100]) or None
 
 
 def _clean_rating(value) -> Optional[int]:
@@ -1697,8 +1716,9 @@ async def _load_games(session):
 
 @app.get("/games/status", summary="Whether game covers/search and the Backloggd import are set up")
 async def games_status():
-    from medialibrary.games import igdb_configured
-    return {"igdb": igdb_configured(), "backloggd_username": settings.backloggd_username or None}
+    from medialibrary.games import igdb_configured, steam_configured
+    return {"igdb": igdb_configured(), "backloggd_username": settings.backloggd_username or None,
+            "steam": steam_configured()}
 
 
 @app.get("/games/search", summary="Search IGDB for a game (title, year, cover)")
@@ -1729,11 +1749,23 @@ async def games_add(req: GameRequest):
         raise HTTPException(400, "Title is required")
     engine = await get_engine()
     async with await get_session(engine) as session:
+        source_id = f"steam:{req.steam_appid}" if req.steam_appid else None
+        if source_id:   # already have this Steam game: just queue it
+            from sqlalchemy.orm import selectinload
+            existing = (await session.execute(select(Game).where(Game.source_id == source_id)
+                                              .options(selectinload(Game.years)))).scalars().first()
+            if existing:
+                if req.up_next and existing.up_next is None:
+                    existing.up_next = await _next_up_next(session)
+                await session.commit()
+                return _game_dict(existing)
         game = Game(title=req.title.strip(), igdb_id=req.igdb_id, cover_url=req.cover_url,
-                    release_year=req.release_year, note=(req.note or "").strip() or None, source="manual",
+                    release_year=req.release_year, note=(req.note or "").strip() or None,
+                    source="steam" if source_id else "manual", source_id=source_id,
                     finished=1 if req.finished else 0,
                     finished_on=_clean_finished_on(req.finished_on) if req.finished else None,
-                    rating=_clean_rating(req.rating))
+                    rating=_clean_rating(req.rating), platform=_clean_platform(req.platform),
+                    up_next=await _next_up_next(session) if req.up_next else None)
         years = _clean_years(req.years)
         game.years = [GameYear(year=y) for y in years]
         game.diary_year = _clean_diary_year(req.diary_year, years)
@@ -1761,6 +1793,13 @@ async def games_edit(game_id: int, req: GameRequest):
         game.diary_year = _clean_diary_year(pin, [y.year for y in game.years])
         if "rating" in data:
             game.rating = _clean_rating(data.pop("rating"))
+        if "up_next" in data:
+            if not data.pop("up_next"):
+                game.up_next = None
+            elif game.up_next is None:
+                game.up_next = await _next_up_next(session)
+        if "platform" in data:
+            game.platform = _clean_platform(data.pop("platform"))
         if "note" in data:
             game.note = (data.pop("note") or "").strip() or None
         if "finished" in data:
@@ -1776,6 +1815,52 @@ async def games_edit(game_id: int, req: GameRequest):
         await session.commit()
         await session.refresh(game, ["years"])
         return _game_dict(game)
+
+
+@app.put("/games/up-next/order", summary="Reorder the Up Next queue")
+async def games_up_next_order(req: UpNextOrderRequest):
+    from medialibrary.database import Game
+    engine = await get_engine()
+    async with await get_session(engine) as session:
+        queued = {g.id: g for g in (await session.execute(select(Game).where(Game.up_next.is_not(None)))).scalars()}
+        order = [i for i in dict.fromkeys(req.ids) if i in queued]
+        order += [g.id for g in sorted(queued.values(), key=lambda g: g.up_next) if g.id not in order]
+        for pos, gid in enumerate(order, start=1):
+            queued[gid].up_next = pos
+        await session.commit()
+    return {"ok": True}
+
+
+@app.get("/games/steam", summary="Steam games you own but haven't played (or all, with all=true)")
+async def games_steam(all: bool = False):
+    import httpx
+    from medialibrary.games import steam_configured, steam_owned_games
+    from medialibrary.database import Game
+    from medialibrary.reference import norm_title
+    if not steam_configured():
+        raise HTTPException(400, "Add STEAM_API_KEY and STEAM_ID to .env on the server and restart.")
+    try:
+        owned = await steam_owned_games()
+    except httpx.HTTPStatusError as e:
+        hint = " - check STEAM_API_KEY." if e.response.status_code in (401, 403) else ""
+        raise HTTPException(502, f"Steam error ({e.response.status_code}){hint}")
+    except httpx.HTTPError as e:
+        raise HTTPException(502, f"Couldn't reach Steam: {e}")
+    except RuntimeError as e:
+        raise HTTPException(400, str(e))
+    engine = await get_engine()
+    async with await get_session(engine) as session:
+        mine = (await session.execute(select(Game.source_id, Game.title))).all()
+    have_ids = {sid for sid, _ in mine if sid}
+    have_titles = {norm_title(t) for _, t in mine}
+    games = []
+    for g in owned:
+        if not all and g["minutes"]:
+            continue
+        g["in_diary"] = f"steam:{g['appid']}" in have_ids or norm_title(g["title"]) in have_titles
+        games.append(g)
+    games.sort(key=lambda g: g["title"].lower())
+    return {"owned": len(owned), "unplayed": sum(1 for g in owned if not g["minutes"]), "games": games}
 
 
 @app.delete("/games/{game_id}", status_code=204, summary="Remove a game from the diary")
@@ -1795,7 +1880,7 @@ async def _merge_backloggd(lists: dict) -> dict:
     from medialibrary.reference import norm_title
     this_year = datetime.utcnow().year
     engine = await get_engine()
-    added = updated = dated = rated = 0
+    added = updated = dated = rated = queued = 0
     async with await get_session(engine) as session:
         all_games = await _load_games(session)
         by_slug = {g.source_id: g for g in all_games if g.source_id}
@@ -1804,7 +1889,8 @@ async def _merge_backloggd(lists: dict) -> dict:
         by_title = {norm_title(g.title): g for g in all_games if not g.source_id}
         relinked: dict = {}   # older imports merged same-titled games into one entry
         new_by_title: dict = {}
-        for name in ("played", "playing"):
+        next_up = await _next_up_next(session)
+        for name in ("played", "playing", "backlog"):
             for item in lists.get(name) or []:
                 title = str(item.get("title") or "").strip()[:500]
                 if not title:
@@ -1822,6 +1908,8 @@ async def _merge_backloggd(lists: dict) -> dict:
                 if game is None:
                     game = Game(title=title, cover_url=cover, source="backloggd", source_id=slug)
                     game.years = []
+                    if name == "backlog":   # new from your Backloggd backlog: queue it in Up Next
+                        game.up_next, next_up, queued = next_up, next_up + 1, queued + 1
                     session.add(game)
                     new_by_title.setdefault(norm_title(title), []).append(game)
                     if slug:
@@ -1833,6 +1921,8 @@ async def _merge_backloggd(lists: dict) -> dict:
                     updated += 1
                     if not game.cover_url and cover:
                         game.cover_url = cover
+                if name == "backlog":
+                    continue   # not played yet: no years, dates or completion
                 year = item.get("year")
                 if isinstance(year, int) and 1970 <= year <= this_year + 1 and year not in {y.year for y in game.years}:
                     game.years.append(GameYear(year=year))
@@ -1858,9 +1948,10 @@ async def _merge_backloggd(lists: dict) -> dict:
         await session.commit()
         games = await _load_games(session)
     return {"played_found": len(lists.get("played") or []), "playing_found": len(lists.get("playing") or []),
+            "backlog_found": len(lists.get("backlog") or []),
             "added": added, "already_had": updated, "completed_dates_added": dated,
-            "ratings_added": rated,
-            "needs_a_year": sum(1 for g in games if not g.years)}
+            "ratings_added": rated, "queued_up_next": queued,
+            "needs_a_year": sum(1 for g in games if not g.years and g.up_next is None)}
 
 
 @app.post("/games/import/backloggd", summary="Import a public Backloggd profile by fetching it from the server")
@@ -1887,9 +1978,9 @@ async def games_import_backloggd_file(file: UploadFile = File(...)):
         data = json.loads(raw.decode("utf-8-sig"))
     except (UnicodeDecodeError, json.JSONDecodeError):
         raise HTTPException(400, "That isn't the export file - it should be backloggd-export.json.")
-    if not isinstance(data, dict) or not isinstance(data.get("played", []), list) or not isinstance(data.get("playing", []), list):
+    if not isinstance(data, dict) or not all(isinstance(data.get(k, []), list) for k in ("played", "playing", "backlog")):
         raise HTTPException(400, "That file doesn't look like a Backloggd export from the script.")
-    if not data.get("played") and not data.get("playing"):
+    if not data.get("played") and not data.get("playing") and not data.get("backlog"):
         raise HTTPException(400, "The export file has no games in it.")
     return {"username": data.get("username"), **await _merge_backloggd(data)}
 

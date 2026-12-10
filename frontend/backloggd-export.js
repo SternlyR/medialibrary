@@ -1,6 +1,6 @@
 // Backloggd export for the Media Library games diary.
 // Run in the browser console on backloggd.com (signed in or not); it reads
-// your public Played and Playing lists and downloads backloggd-export.json.
+// your public Played, Playing and Backlog lists and downloads backloggd-export.json.
 (async () => {
   const m = location.pathname.match(/^\/u\/([^/]+)/);
   const user = m ? m[1] : prompt('Your Backloggd username?');
@@ -8,6 +8,7 @@
   const lists = {
     played: `/u/${user}/games/played/by/last_played/type:played;/`,
     playing: `/u/${user}/games/added/type:playing;/`,
+    backlog: `/u/${user}/games/added/type:backlog;/`,
   };
   const DATE = /\b(Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Sept|Oct|Nov|Dec)[a-z]*\.?\s+(\d{1,2}),\s+((?:19|20)\d{2})(?!\d)/;
   const MON = { jan: 1, feb: 2, mar: 3, apr: 4, may: 5, jun: 6, jul: 7, aug: 8, sep: 9, oct: 10, nov: 11, dec: 12 };
@@ -90,6 +91,6 @@
   link.click();
   link.remove();
   const rated = [...out.played, ...out.playing].filter(g => g.rating).length;
-  console.log(`Saved backloggd-export.json: ${out.played.length} played, ${out.playing.length} playing, ${rated} rated.`);
+  console.log(`Saved backloggd-export.json: ${out.played.length} played, ${out.playing.length} playing, ${out.backlog.length} in backlog, ${rated} rated.`);
   if (!rated) console.log('No ratings were found. If you have rated games, send this card\'s HTML to fix the script:\n\n' + sampleCard);
 })();
